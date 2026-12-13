@@ -3252,6 +3252,50 @@ TEST(keyboard_matrix_with_key_name)
     cJSON_Delete(response);
 }
 
+/* Test: keyboard_matrix maps the even function keys to SHIFT + the odd key.
+ * The C64 keyboard has four function keys. F2/F4/F6/F8 are SHIFT + F1/F3/F5/F7
+ * and the matrix has no separate position for them. */
+TEST(keyboard_matrix_even_function_keys)
+{
+    static const struct {
+        const char *name;
+        int row;
+        int col;
+    } cases[] = {
+        { "F2", 0, 4 }, { "F4", 0, 5 }, { "F6", 0, 6 }, { "F8", 0, 3 }
+    };
+    size_t i;
+
+    for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+        cJSON *response, *params, *status_item, *row_item, *col_item, *shift_item;
+
+        params = cJSON_CreateObject();
+        cJSON_AddStringToObject(params, "key", cases[i].name);
+
+        response = mcp_tools_dispatch("vice.keyboard.matrix", params);
+        ASSERT_NOT_NULL(response);
+
+        status_item = cJSON_GetObjectItem(response, "status");
+        ASSERT_NOT_NULL(status_item);
+        ASSERT_STR_EQ(status_item->valuestring, "ok");
+
+        row_item = cJSON_GetObjectItem(response, "row");
+        ASSERT_NOT_NULL(row_item);
+        ASSERT_INT_EQ(row_item->valueint, cases[i].row);
+
+        col_item = cJSON_GetObjectItem(response, "col");
+        ASSERT_NOT_NULL(col_item);
+        ASSERT_INT_EQ(col_item->valueint, cases[i].col);
+
+        shift_item = cJSON_GetObjectItem(response, "shift");
+        ASSERT_NOT_NULL(shift_item);
+        ASSERT_INT_EQ(shift_item->valueint, 1);
+
+        cJSON_Delete(params);
+        cJSON_Delete(response);
+    }
+}
+
 /* Test: keyboard_matrix with row/col */
 TEST(keyboard_matrix_with_row_col)
 {
@@ -9976,6 +10020,7 @@ int main(void)
     RUN_TEST(run_until_with_symbol);
     RUN_TEST(run_until_resumes_paused_machine);
     RUN_TEST(keyboard_matrix_with_key_name);
+    RUN_TEST(keyboard_matrix_even_function_keys);
     RUN_TEST(keyboard_matrix_with_row_col);
     RUN_TEST(keyboard_matrix_requires_params);
     RUN_TEST(keyboard_matrix_with_hold_frames);
