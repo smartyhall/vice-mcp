@@ -3287,13 +3287,42 @@ TEST(keyboard_matrix_even_function_keys)
         ASSERT_NOT_NULL(col_item);
         ASSERT_INT_EQ(col_item->valueint, cases[i].col);
 
+        /* cJSON booleans carry their value in the type, not in valueint,
+         * so cJSON_IsTrue is the check that works for a real reply. */
         shift_item = cJSON_GetObjectItem(response, "shift");
         ASSERT_NOT_NULL(shift_item);
-        ASSERT_INT_EQ(shift_item->valueint, 1);
+        ASSERT_TRUE(cJSON_IsTrue(shift_item));
 
         cJSON_Delete(params);
         cJSON_Delete(response);
     }
+}
+
+/* Test: keyboard_chord presses SHIFT for an even function key, once. */
+TEST(keyboard_chord_even_function_keys)
+{
+    cJSON *params, *keys, *response, *pressed, *entry;
+    int has_shift = 0, has_f4 = 0, count = 0;
+
+    params = cJSON_CreateObject();
+    keys = cJSON_CreateArray();
+    cJSON_AddItemToArray(keys, cJSON_CreateString("F4"));
+    cJSON_AddItemToObject(params, "keys", keys);
+    response = mcp_tools_dispatch("vice.keyboard.chord", params);
+    pressed = response ? cJSON_GetObjectItem(response, "keys") : NULL;
+    cJSON_ArrayForEach(entry, pressed) {
+        int r = cJSON_GetObjectItem(entry, "row")->valueint;
+        int c = cJSON_GetObjectItem(entry, "col")->valueint;
+        has_shift |= (r == 1 && c == 7);
+        has_f4 |= (r == 0 && c == 5);
+        count++;
+    }
+    cJSON_Delete(params);
+    cJSON_Delete(response);
+
+    ASSERT_TRUE(has_f4);
+    ASSERT_TRUE(has_shift);
+    ASSERT_INT_EQ(count, 2);  /* F3's position and SHIFT; no duplicate SHIFT */
 }
 
 /* Test: keyboard_matrix with row/col */
@@ -10021,6 +10050,7 @@ int main(void)
     RUN_TEST(run_until_resumes_paused_machine);
     RUN_TEST(keyboard_matrix_with_key_name);
     RUN_TEST(keyboard_matrix_even_function_keys);
+    RUN_TEST(keyboard_chord_even_function_keys);
     RUN_TEST(keyboard_matrix_with_row_col);
     RUN_TEST(keyboard_matrix_requires_params);
     RUN_TEST(keyboard_matrix_with_hold_frames);
