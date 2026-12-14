@@ -72,7 +72,7 @@ entries.
 | **Disk** | `vice.disk.attach` `vice.disk.detach` `vice.disk.list` `vice.disk.read_sector` | Mount D64/D71/D81 images, browse directories, read raw sectors |
 | **Machine** | `vice.machine.reset` `vice.machine.config.get` `vice.machine.config.set` `vice.autostart` | Hard/soft reset, integer resource control (warp, speed, model, control-port devices), program loading |
 | **Display** | `vice.display.screenshot` `vice.display.get_dimensions` | Screen capture to file or base64, display geometry |
-| **Input** | `vice.keyboard.type` `vice.keyboard.petscii` `vice.keyboard.key_press` `vice.keyboard.key_release` `vice.keyboard.restore` `vice.keyboard.matrix` `vice.keyboard.chord` `vice.joystick.set` `vice.joystick.tap` `vice.paddle.set` | Keyboard, joystick, and paddle input — text typing, individual keys, direct matrix, RESTORE/NMI |
+| **Input** | `vice.keyboard.type` `vice.keyboard.petscii` `vice.keyboard.key_press` `vice.keyboard.key_release` `vice.keyboard.restore` `vice.keyboard.matrix` `vice.keyboard.chord` `vice.joystick.set` `vice.joystick.tap` `vice.paddle.set` `vice.mouse.configure` `vice.mouse.move` `vice.mouse.button` `vice.mouse.click` `vice.mouse.drag` | Keyboard, joystick, paddle and mouse input — text typing, individual keys, direct matrix, RESTORE/NMI, pointer movement and buttons |
 | **Debug** | `vice.disassemble` `vice.symbols.load` `vice.symbols.lookup` `vice.watch.add` `vice.backtrace` `vice.cycles.stopwatch` | Disassembly, symbol files, call stack, cycle-accurate timing |
 | **Snapshots** | `vice.snapshot.save` `vice.snapshot.load` `vice.snapshot.list` `vice.snapshot.delete` | Full emulator state save/restore/replace/delete with JSON metadata |
 
@@ -495,7 +495,7 @@ raw diff against upstream is not yet ready to submit.
 ## Tool Reference
 
 <details>
-<summary><strong>Click to expand full reference for all 66 tools</strong></summary>
+<summary><strong>Click to expand full reference for all 71 tools</strong></summary>
 
 Address parameters accept a JSON number (0-65535), a hex string with a `$` or
 `0x` prefix (`"$C000"`, `"0xC000"`), or the name of a loaded symbol. A decimal
@@ -1045,6 +1045,58 @@ Set both paddle positions on a C64 control port. The values feed SID POTX/POTY r
 | `x` | number | yes | X position, integer 0-255 |
 | `y` | number | yes | Y position, integer 0-255 |
 
+#### `vice.mouse.configure`
+Attach the Commodore 1351 to a control port and enable the host mouse resource it needs. VICE supports more control-port pointing devices, but these tools are only measured on the 1351: the quadrature devices (Amiga, Atari ST, CX22) take their phase from the host driver's accumulation, which an injected count does not update. A device does nothing until `Mouse=1` and nothing can drive it without a host mouse. This tool sets `JoyPort<N>Device` and `Mouse`, reads both back, and refuses a second mouse-type device with -32602 rather than opening a resource-conflict error window.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `port` | number | | Control port 1 or 2 (default: 1) |
+| `device` | string | | `1351` (default) or `none` to detach it |
+| `enabled` | boolean | | Enable host mouse input for a mouse device (default: true). `none` always disables it |
+
+Reply: `port`, `device`, `joyport_device` (the value read back), `mouse_enabled`, `position`.
+
+#### `vice.mouse.move`
+Move the emulated pointing device by a delta relative to its current position. `frames: 1` applies the whole delta immediately, which is what a 7-bit 1351 counter needs; `frames: N` spreads it over N emulated frames (one vsync each) and lands exactly on the requested delta, so a host can pace a move with the guest. The 1351 wraps its 7-bit counter, exactly as the hardware does.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `dx` | number | yes | Horizontal counts, -32768 to 32767 |
+| `dy` | number | yes | Vertical counts, -32768 to 32767 |
+| `frames` | number | | Spread the move over 1-300 emulated frames (default: 1, immediate) |
+
+Reply: `port`, `dx`, `dy`, `frames`, `scheduled`, `position`.
+
+#### `vice.mouse.button`
+Press or release one button independently. The same handler the host mouse driver calls is used, so a 1351 sees left on FIRE and right on UP, and each button can be held while another is released.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `button` | string \| number | | `left` (default), `right`, `middle`, or 0/1/2 |
+| `pressed` | boolean | | true presses, false releases (default: true) |
+
+A manual release cancels a scheduled auto-release for the same button.
+
+#### `vice.mouse.click`
+Press a button now and release it after a number of emulated frames: the frame-resolution click, so a guest polling once per frame still sees it.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `button` | string \| number | | `left` (default), `right`, `middle` |
+| `frames` | number | | Hold for 1-300 emulated frames (default: 2) |
+
+#### `vice.mouse.drag`
+Hold a button and move the pointer by `(dx, dy)` over N emulated frames. The button is released one frame after the last movement frame, so the guest reads the final position and still sees the button down, including for a one-frame drag.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `button` | string \| number | | Button to hold: `left` (default), `right`, `middle` |
+| `dx` | number | yes | Horizontal counts, -32768 to 32767 |
+| `dy` | number | yes | Vertical counts, -32768 to 32767 |
+| `frames` | number | | Move over 1-300 emulated frames (default: 12); the release follows one frame later |
+
+All five refuse with -32602 when no mouse is configured or `Mouse=0`, and the message names `vice.mouse.configure`.
+
 ---
 
 ### Advanced Debugging
@@ -1169,7 +1221,7 @@ address 8*i+k) or `addresses` (the executed addresses from `start` to `end`).
 ## Project Status
 
 This is active, working software. The MCP server compiles and runs on Linux,
-macOS and Windows. 66 tools are registered. CI builds binaries for all three
+macOS and Windows. 71 tools are registered. CI builds binaries for all three
 platforms on every push to `main`; pull requests and pushes to `main` build a
 headless VICE and run the C unit suite (`vice/src/mcp/tests`). The live
 protocol suite (`tools/tests`) is run by hand.

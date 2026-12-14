@@ -31,10 +31,12 @@
 #include "interrupt.h"   /* For interrupt_maincpu_trigger_trap */
 #include "joyport/joyport.h"
 #include "joyport/joystick.h"
+#include "joyport/mouse.h"
 #include "kbdbuf.h"
 #include "keyboard.h"
 #include "machine.h"
 #include "resources.h"
+#include "util.h"
 #include "vsync.h"
 
 /* Forward declarations for keyboard auto-release functions (defined later with matrix code) */
@@ -43,11 +45,39 @@ static void mcp_keyboard_frame_trap(uint16_t addr, void *data);
 static void mcp_keyboard_schedule_vsync_check(void);
 static int add_pending_vhk_key_release(signed long key_code, int modifiers, int frames);
 static int add_pending_joystick_center(unsigned int port, int frames);
+static int add_pending_mouse_release(int button, int frames);
+static int schedule_mouse_move(int dx, int dy, int frames);
+static int mcp_mouse_advance_frame(void);
 static int free_key_release_slots(void);
 static int free_vhk_release_slots(void);
 
 #define NO_RELEASE_SLOT_MESSAGE \
     "No free auto-release slot (16 releases pending); retry after some keys are released"
+
+/* Mouse buttons the automation layer controls independently. */
+#define MAX_MOUSE_BUTTONS 3
+
+/* A mouse move spread over emulated frames: the position advances to the
+ * rounded share of the whole delta at each frame, so the total is exact. */
+typedef struct pending_mouse_move_s {
+    int dx;
+    int dy;
+    int frame;              /* frames completed */
+    int frames;             /* total frames requested */
+    int sent_x;             /* counts already applied */
+    int sent_y;
+    int active;
+} pending_mouse_move_t;
+
+/* A button released after a number of emulated frames (click, drag). */
+typedef struct pending_mouse_release_s {
+    int button;             /* 0 left, 1 right, 2 middle */
+    int frames_remaining;
+    int active;
+} pending_mouse_release_t;
+
+static pending_mouse_move_t pending_mouse_move;
+static pending_mouse_release_t pending_mouse_releases[MAX_MOUSE_BUTTONS];
 
 /* =============================================================================
  * Phase 3.1: Input Control
@@ -714,6 +744,450 @@ cJSON* mcp_tool_joystick_tap(cJSON *params)
     return response;
 }
 
+/* =============================================================================
+ * Mouse / pointing device control
+ *
+ * VICE already implements every mouse VICE supports as a control-port device
+ * (1351, smartmouse, micromys, NEOS, Amiga, ST, CX22, KoalaPad, ...), and its
+ * host driver already turns host movement into device state. What was missing was
+ * a way to produce that state without the host mouse: these tools call the same
+ * mouse.c entry points the host driver calls, so the emulated POT lines and button
+ * bits change exactly as they do for a real mouse. Only the 1351 is driven and
+ * qualified here; the quadrature devices keep their host-driver-only behaviour.
+ * Frames are emulated frames, not host milliseconds.
+ * ========================================================================== */
+
+typedef struct mcp_mouse_device_name_s {
+    const char *name;
+    int id;
+} mcp_mouse_device_name_t;
+
+/* Only the 1351 is accepted. The other VICE pointing devices stay available to
+ * the host mouse, but they are not driven by these tools: the quadrature devices
+ * (Amiga, ST, CX22) take their phase from the host driver's own accumulation,
+ * which an injected count does not update, so claiming them would promise
+ * movement the guest cannot see. */
+static const mcp_mouse_device_name_t mcp_mouse_device_names[] = {
+    { "none", JOYPORT_ID_NONE },
+    { "1351", JOYPORT_ID_MOUSE_1351 },
+    { NULL,   -1 }
+};
+
+static const char *mcp_mouse_button_names[MAX_MOUSE_BUTTONS] = { "left", "right", "middle" };
+
+static int mcp_mouse_device_id(const char *name)
+{
+    int i;
+
+    if (name == NULL) {
+        return -1;
+    }
+    for (i = 0; mcp_mouse_device_names[i].name != NULL; i++) {
+        if (util_strcasecmp(name, mcp_mouse_device_names[i].name) == 0) {
+            return mcp_mouse_device_names[i].id;
+        }
+    }
+    return -1;
+}
+
+/* True for every device VICE treats as a mouse, so a second one can be refused
+ * before VICE opens its modal error window. */
+static int mcp_mouse_is_mouse_id(int id)
+{
+    switch (id) {
+        case JOYPORT_ID_MOUSE_1351:
+        case JOYPORT_ID_MOUSE_DIGITAL:
+        case JOYPORT_ID_MOUSE_SMART:
+        case JOYPORT_ID_MOUSE_MICROMYS:
+        case JOYPORT_ID_MOUSE_NEOS:
+        case JOYPORT_ID_MOUSE_AMIGA:
+        case JOYPORT_ID_MOUSE_ST:
+        case JOYPORT_ID_MOUSE_CX22:
+        case JOYPORT_ID_KOALAPAD:
+        case JOYPORT_ID_POWERPAD:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+/* True for the only device these tools drive and have measured. */
+static int mcp_mouse_is_supported_id(int id)
+{
+    return id == JOYPORT_ID_MOUSE_1351;
+}
+
+/* Where the mouse is attached, and whether host mouse input is enabled.
+ * Returns the control port (1 or 2), or 0 with `msg` explaining why not. */
+static int mcp_mouse_ready(char *msg, size_t msg_size)
+{
+    char name[24];
+    int enabled = 0;
+    int device = JOYPORT_ID_NONE;
+    int i;
+
+    if (resources_get_int("Mouse", &enabled) == 0 && !enabled) {
+        snprintf(msg, msg_size,
+                 "Mouse input is disabled (Mouse=0). Call vice.mouse.configure first, "
+                 "for example {\"port\": 1, \"device\": \"1351\"}.");
+        return 0;
+    }
+    for (i = 0; i < 2; i++) {
+        snprintf(name, sizeof(name), "JoyPort%dDevice", i + 1);
+        if (resources_get_int(name, &device) == 0 && mcp_mouse_is_supported_id(device)) {
+            return i + 1;
+        }
+    }
+    snprintf(msg, msg_size,
+             "No 1351 is attached to a control port. Only the 1351 is supported by the "
+             "MCP mouse tools; call vice.mouse.configure first, "
+             "for example {\"port\": 1, \"device\": \"1351\"}.");
+    return 0;
+}
+
+static int mcp_mouse_parse_button(cJSON *params, int *button, const char **error_msg)
+{
+    cJSON *item = params ? cJSON_GetObjectItem(params, "button") : NULL;
+    int i;
+
+    *button = 0;
+    if (item == NULL) {
+        return 0;
+    }
+    if (cJSON_IsNumber(item)) {
+        if (item->valueint < 0 || item->valueint >= MAX_MOUSE_BUTTONS ||
+            item->valuedouble != item->valueint) {
+            *error_msg = "button must be 0 (left), 1 (right), 2 (middle), or a name";
+            return -1;
+        }
+        *button = item->valueint;
+        return 0;
+    }
+    if (cJSON_IsString(item)) {
+        for (i = 0; i < MAX_MOUSE_BUTTONS; i++) {
+            if (util_strcasecmp(item->valuestring, mcp_mouse_button_names[i]) == 0) {
+                *button = i;
+                return 0;
+            }
+        }
+    }
+    *error_msg = "button must be \"left\", \"right\" or \"middle\"";
+    return -1;
+}
+
+static void mcp_mouse_add_position(cJSON *response)
+{
+    int x = 0;
+    int y = 0;
+    cJSON *position;
+
+    mouse_get_position(&x, &y);
+    position = cJSON_CreateObject();
+    if (position != NULL) {
+        cJSON_AddNumberToObject(position, "x", x);
+        cJSON_AddNumberToObject(position, "y", y);
+        cJSON_AddItemToObject(response, "position", position);
+    }
+}
+
+cJSON* mcp_tool_mouse_configure(cJSON *params)
+{
+    cJSON *port_item = params ? cJSON_GetObjectItem(params, "port") : NULL;
+    cJSON *device_item = params ? cJSON_GetObjectItem(params, "device") : NULL;
+    cJSON *enabled_item = params ? cJSON_GetObjectItem(params, "enabled") : NULL;
+    cJSON *response;
+    char name[24];
+    char other_name[24];
+    char err_msg[256];
+    int port = 1;
+    int enabled = 1;
+    int id;
+    int other_id = JOYPORT_ID_NONE;
+    int effective = JOYPORT_ID_NONE;
+    int mouse_enabled = 0;
+
+    if (port_item != NULL) {
+        if (!cJSON_IsNumber(port_item) || port_item->valuedouble != port_item->valueint ||
+            (port_item->valueint != 1 && port_item->valueint != 2)) {
+            return mcp_error(MCP_ERROR_INVALID_PARAMS, "Port must be 1 or 2");
+        }
+        port = port_item->valueint;
+    }
+    if (device_item != NULL) {
+        id = cJSON_IsString(device_item) ? mcp_mouse_device_id(device_item->valuestring) : -1;
+        if (id < 0) {
+            return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                             "device must be \"1351\" or \"none\". The 1351 is the only "
+                             "pointing device these tools are qualified to drive; other "
+                             "VICE mouse devices can still be attached with "
+                             "vice.machine.config.set for the host mouse.");
+        }
+    } else {
+        id = JOYPORT_ID_MOUSE_1351;
+    }
+    if (enabled_item != NULL && cJSON_IsBool(enabled_item)) {
+        enabled = cJSON_IsTrue(enabled_item);
+    }
+
+    snprintf(name, sizeof(name), "JoyPort%dDevice", port);
+    if (resources_get_int(name, &effective) < 0) {
+        snprintf(err_msg, sizeof(err_msg),
+                 "This machine has no %s resource; its control ports cannot take a device", name);
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, err_msg);
+    }
+
+    /* VICE allows one mouse-type device at a time, and its resource setter opens an
+     * error window on a conflict. Refuse here instead, so automation never clicks a
+     * dialog that nobody is watching. */
+    if (mcp_mouse_is_mouse_id(id)) {
+        snprintf(other_name, sizeof(other_name), "JoyPort%dDevice", port == 1 ? 2 : 1);
+        if (resources_get_int(other_name, &other_id) == 0 && mcp_mouse_is_mouse_id(other_id)) {
+            snprintf(err_msg, sizeof(err_msg),
+                     "Control port %d already has a mouse device; set that port to none first",
+                     port == 1 ? 2 : 1);
+            return mcp_error(MCP_ERROR_INVALID_PARAMS, err_msg);
+        }
+    }
+
+    if (resources_set_int(name, id) != 0) {
+        snprintf(err_msg, sizeof(err_msg), "Failed to attach the device to %s", name);
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, err_msg);
+    }
+    if (id == JOYPORT_ID_NONE) {
+        resources_set_int("Mouse", 0);
+    } else if (mcp_mouse_is_mouse_id(id)) {
+        resources_set_int("Mouse", enabled ? 1 : 0);
+    }
+
+    resources_get_int(name, &effective);
+    if (resources_get_int("Mouse", &mouse_enabled) < 0) {
+        mouse_enabled = mcp_mouse_is_mouse_id(effective) ? enabled : 0;
+    }
+
+    response = cJSON_CreateObject();
+    if (response == NULL) {
+        return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Out of memory");
+    }
+    cJSON_AddStringToObject(response, "status", "ok");
+    cJSON_AddNumberToObject(response, "port", port);
+    cJSON_AddStringToObject(response, "device", device_item != NULL ? device_item->valuestring : "1351");
+    cJSON_AddNumberToObject(response, "joyport_device", effective);
+    cJSON_AddBoolToObject(response, "mouse_enabled", mouse_enabled ? 1 : 0);
+    mcp_mouse_add_position(response);
+    return response;
+}
+
+cJSON* mcp_tool_mouse_move(cJSON *params)
+{
+    cJSON *dx_item = params ? cJSON_GetObjectItem(params, "dx") : NULL;
+    cJSON *dy_item = params ? cJSON_GetObjectItem(params, "dy") : NULL;
+    cJSON *frames_item = params ? cJSON_GetObjectItem(params, "frames") : NULL;
+    cJSON *response;
+    char msg[256];
+    int dx, dy, frames = 1, port, scheduled = 0;
+
+    if (!cJSON_IsNumber(dx_item) || dx_item->valuedouble != dx_item->valueint ||
+        !cJSON_IsNumber(dy_item) || dy_item->valuedouble != dy_item->valueint) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, "dx and dy must be integers");
+    }
+    dx = dx_item->valueint;
+    dy = dy_item->valueint;
+    if (dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, "dx and dy must be -32768 to 32767");
+    }
+    if (frames_item != NULL && cJSON_IsNumber(frames_item)) {
+        frames = frames_item->valueint;
+        if (frames < 1 || frames > 300) {
+            return mcp_error(MCP_ERROR_INVALID_PARAMS, "frames must be 1-300");
+        }
+    }
+
+    port = mcp_mouse_ready(msg, sizeof(msg));
+    if (port == 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, msg);
+    }
+
+    if (frames == 1) {
+        mouse_inject_relative(dx, dy);
+    } else if (schedule_mouse_move(dx, dy, frames) < 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "A scheduled mouse move is still running; wait for its frames to pass");
+    } else {
+        scheduled = 1;
+    }
+
+    response = cJSON_CreateObject();
+    if (response == NULL) {
+        return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Out of memory");
+    }
+    cJSON_AddStringToObject(response, "status", "ok");
+    cJSON_AddNumberToObject(response, "port", port);
+    cJSON_AddNumberToObject(response, "dx", dx);
+    cJSON_AddNumberToObject(response, "dy", dy);
+    cJSON_AddNumberToObject(response, "frames", frames);
+    cJSON_AddBoolToObject(response, "scheduled", scheduled);
+    mcp_mouse_add_position(response);
+    return response;
+}
+
+cJSON* mcp_tool_mouse_button(cJSON *params)
+{
+    cJSON *pressed_item = params ? cJSON_GetObjectItem(params, "pressed") : NULL;
+    cJSON *response;
+    const char *error_msg = NULL;
+    char msg[256];
+    int button = 0;
+    int pressed = 1;
+    int port;
+    int i;
+
+    if (mcp_mouse_parse_button(params, &button, &error_msg) < 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, error_msg);
+    }
+    if (pressed_item != NULL && cJSON_IsBool(pressed_item)) {
+        pressed = cJSON_IsTrue(pressed_item) ? 1 : 0;
+    }
+
+    port = mcp_mouse_ready(msg, sizeof(msg));
+    if (port == 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, msg);
+    }
+
+    if (!pressed) {
+        /* An explicit release supersedes a scheduled one for the same button. */
+        for (i = 0; i < MAX_MOUSE_BUTTONS; i++) {
+            if (pending_mouse_releases[i].active && pending_mouse_releases[i].button == button) {
+                pending_mouse_releases[i].active = 0;
+            }
+        }
+    }
+    mouse_inject_button(button, pressed);
+
+    response = cJSON_CreateObject();
+    if (response == NULL) {
+        return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Out of memory");
+    }
+    cJSON_AddStringToObject(response, "status", "ok");
+    cJSON_AddNumberToObject(response, "port", port);
+    cJSON_AddStringToObject(response, "button", mcp_mouse_button_names[button]);
+    cJSON_AddBoolToObject(response, "pressed", pressed);
+    return response;
+}
+
+cJSON* mcp_tool_mouse_click(cJSON *params)
+{
+    cJSON *frames_item = params ? cJSON_GetObjectItem(params, "frames") : NULL;
+    cJSON *response;
+    const char *error_msg = NULL;
+    char msg[256];
+    int button = 0;
+    int frames = 2;
+    int port;
+    int rc;
+
+    if (mcp_mouse_parse_button(params, &button, &error_msg) < 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, error_msg);
+    }
+    if (frames_item != NULL && cJSON_IsNumber(frames_item)) {
+        frames = frames_item->valueint;
+        if (frames < 1 || frames > 300) {
+            return mcp_error(MCP_ERROR_INVALID_PARAMS, "frames must be 1-300");
+        }
+    }
+
+    port = mcp_mouse_ready(msg, sizeof(msg));
+    if (port == 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, msg);
+    }
+
+    rc = add_pending_mouse_release(button, frames);
+    if (rc == -2) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "That button already has a scheduled release; release it or wait");
+    }
+    if (rc < 0) {
+        return mcp_error(MCP_ERROR_INTERNAL_ERROR, "No free mouse release slot");
+    }
+    mouse_inject_button(button, 1);
+
+    response = cJSON_CreateObject();
+    if (response == NULL) {
+        return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Out of memory");
+    }
+    cJSON_AddStringToObject(response, "status", "ok");
+    cJSON_AddNumberToObject(response, "port", port);
+    cJSON_AddStringToObject(response, "button", mcp_mouse_button_names[button]);
+    cJSON_AddNumberToObject(response, "frames", frames);
+    cJSON_AddBoolToObject(response, "pressed", 1);
+    cJSON_AddBoolToObject(response, "auto_release_scheduled", 1);
+    return response;
+}
+
+cJSON* mcp_tool_mouse_drag(cJSON *params)
+{
+    cJSON *dx_item = params ? cJSON_GetObjectItem(params, "dx") : NULL;
+    cJSON *dy_item = params ? cJSON_GetObjectItem(params, "dy") : NULL;
+    cJSON *frames_item = params ? cJSON_GetObjectItem(params, "frames") : NULL;
+    cJSON *response;
+    const char *error_msg = NULL;
+    char msg[256];
+    int button = 0;
+    int dx, dy, frames = 12;
+    int port;
+
+    if (mcp_mouse_parse_button(params, &button, &error_msg) < 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, error_msg);
+    }
+    if (!cJSON_IsNumber(dx_item) || dx_item->valuedouble != dx_item->valueint ||
+        !cJSON_IsNumber(dy_item) || dy_item->valuedouble != dy_item->valueint) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, "dx and dy must be integers");
+    }
+    dx = dx_item->valueint;
+    dy = dy_item->valueint;
+    if (dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, "dx and dy must be -32768 to 32767");
+    }
+    if (frames_item != NULL && cJSON_IsNumber(frames_item)) {
+        frames = frames_item->valueint;
+        if (frames < 1 || frames > 300) {
+            return mcp_error(MCP_ERROR_INVALID_PARAMS, "frames must be 1-300");
+        }
+    }
+
+    port = mcp_mouse_ready(msg, sizeof(msg));
+    if (port == 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, msg);
+    }
+    if (schedule_mouse_move(dx, dy, frames) < 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "A scheduled mouse move is still running; wait for its frames to pass");
+    }
+    /* Release one frame after the last movement frame, not on it. The guest
+     * reads POT and the button lines while the CPU runs a frame, so releasing
+     * together with the final movement would hide the end of the drag. A
+     * one-frame drag would then never be seen as a drag at all. */
+    if (add_pending_mouse_release(button, frames + 1) < 0) {
+        pending_mouse_move.active = 0;
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "That button already has a scheduled release; release it or wait");
+    }
+    mouse_inject_button(button, 1);
+
+    response = cJSON_CreateObject();
+    if (response == NULL) {
+        return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Out of memory");
+    }
+    cJSON_AddStringToObject(response, "status", "ok");
+    cJSON_AddNumberToObject(response, "port", port);
+    cJSON_AddStringToObject(response, "button", mcp_mouse_button_names[button]);
+    cJSON_AddNumberToObject(response, "dx", dx);
+    cJSON_AddNumberToObject(response, "dy", dy);
+    cJSON_AddNumberToObject(response, "frames", frames);
+    cJSON_AddBoolToObject(response, "pressed", 1);
+    cJSON_AddBoolToObject(response, "auto_release_scheduled", 1);
+    return response;
+}
+
 /* Direct keyboard matrix control for games that scan the keyboard directly
  * Instead of going through KERNAL's keyboard buffer, this sets the CIA
  * keyboard matrix state directly.
@@ -835,6 +1309,11 @@ static void mcp_keyboard_frame_trap(uint16_t addr, void *data)
         }
     }
 
+    /* Advance scheduled mouse movement and release held mouse buttons */
+    if (mcp_mouse_advance_frame()) {
+        still_pending = 1;
+    }
+
     /* Clear the flag - we've processed this frame */
     vsync_callback_registered = 0;
 
@@ -877,6 +1356,8 @@ static void mcp_keyboard_init_pending_releases(void)
         memset(pending_key_releases, 0, sizeof(pending_key_releases));
         memset(pending_vhk_releases, 0, sizeof(pending_vhk_releases));
         memset(pending_joystick_centers, 0, sizeof(pending_joystick_centers));
+        memset(&pending_mouse_move, 0, sizeof(pending_mouse_move));
+        memset(pending_mouse_releases, 0, sizeof(pending_mouse_releases));
         vsync_callback_registered = 0;
         keyboard_pending_releases_initialized = 1;
         log_message(mcp_tools_log, "Keyboard pending releases initialized (vsync-based)");
@@ -980,6 +1461,97 @@ static int add_pending_joystick_center(unsigned int port, int frames)
         }
     }
     return -1;
+}
+
+/* One emulated frame of scheduled mouse work: advance a spread-out move, and
+ * release buttons whose hold has elapsed. Returns 1 while anything is pending.
+ * Called from mcp_keyboard_frame_trap(), so a frame is one vsync and the hold
+ * does not change with warp mode or while paused. */
+static int mcp_mouse_advance_frame(void)
+{
+    int pending = 0;
+    int i;
+
+    if (pending_mouse_move.active) {
+        int target_x, target_y;
+
+        pending_mouse_move.frame++;
+        target_x = (int)(((long long)pending_mouse_move.dx * pending_mouse_move.frame)
+                         / pending_mouse_move.frames);
+        target_y = (int)(((long long)pending_mouse_move.dy * pending_mouse_move.frame)
+                         / pending_mouse_move.frames);
+        mouse_inject_relative(target_x - pending_mouse_move.sent_x,
+                              target_y - pending_mouse_move.sent_y);
+        pending_mouse_move.sent_x = target_x;
+        pending_mouse_move.sent_y = target_y;
+        if (pending_mouse_move.frame >= pending_mouse_move.frames) {
+            pending_mouse_move.active = 0;
+        } else {
+            pending = 1;
+        }
+    }
+
+    for (i = 0; i < MAX_MOUSE_BUTTONS; i++) {
+        if (pending_mouse_releases[i].active) {
+            pending_mouse_releases[i].frames_remaining--;
+            if (pending_mouse_releases[i].frames_remaining <= 0) {
+                mouse_inject_button(pending_mouse_releases[i].button, 0);
+                log_message(mcp_tools_log, "Auto-released mouse button %d",
+                            pending_mouse_releases[i].button);
+                pending_mouse_releases[i].active = 0;
+            } else {
+                pending = 1;
+            }
+        }
+    }
+    return pending;
+}
+
+/* Schedule a button release after `frames` emulated frames.
+ * Returns -2 if that button already has a scheduled release, -1 if there is no
+ * free slot, 0 on success. */
+static int add_pending_mouse_release(int button, int frames)
+{
+    int i;
+
+    mcp_keyboard_init_pending_releases();
+
+    for (i = 0; i < MAX_MOUSE_BUTTONS; i++) {
+        if (pending_mouse_releases[i].active && pending_mouse_releases[i].button == button) {
+            return -2;
+        }
+    }
+    for (i = 0; i < MAX_MOUSE_BUTTONS; i++) {
+        if (!pending_mouse_releases[i].active) {
+            pending_mouse_releases[i].button = button;
+            pending_mouse_releases[i].frames_remaining = frames;
+            pending_mouse_releases[i].active = 1;
+            mcp_keyboard_schedule_vsync_check();
+            log_message(mcp_tools_log, "Scheduled mouse button %d release after %d frames",
+                        button, frames);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+/* Schedule a relative move spread over `frames` emulated frames. */
+static int schedule_mouse_move(int dx, int dy, int frames)
+{
+    mcp_keyboard_init_pending_releases();
+
+    if (pending_mouse_move.active) {
+        return -1;
+    }
+    pending_mouse_move.dx = dx;
+    pending_mouse_move.dy = dy;
+    pending_mouse_move.frame = 0;
+    pending_mouse_move.frames = frames;
+    pending_mouse_move.sent_x = 0;
+    pending_mouse_move.sent_y = 0;
+    pending_mouse_move.active = 1;
+    mcp_keyboard_schedule_vsync_check();
+    return 0;
 }
 
 /* Maps a C64 key name (case-insensitive) to its matrix position. *shift is

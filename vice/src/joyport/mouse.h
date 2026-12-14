@@ -69,6 +69,14 @@ void mouse_poll(void);
 void mouse_get_raw_int16(int16_t *x, int16_t *y);
 void mouse_get_last_int16(int16_t *x, int16_t *y);
 
+/* Automation entry points. These drive the emulated pointing device without the
+ * host mouse: the same position and button state the host driver writes, published
+ * to the control-port device immediately. The 1351 reads the position as POT X/Y.
+ * button: 0 = left, 1 = right, 2 = middle. */
+void mouse_inject_relative(int dx, int dy);
+void mouse_inject_button(int button, int pressed);
+void mouse_get_position(int *x, int *y);
+
 int mouse_get_mouse_sx(void);
 int mouse_get_mouse_sy(void);
 

@@ -124,6 +124,11 @@ static float emu_units_per_os_units;
 static int update_limit = 512;
 
 
+/* Button handlers defined below, used by the automation entry points above them. */
+static void mouse_button_left(int pressed);
+static void mouse_button_right(int pressed);
+static void mouse_button_middle(int pressed);
+
 int mouse_get_mouse_sx(void)
 {
     return mouse_sx;
@@ -162,6 +167,55 @@ void mouse_get_last_int16(int16_t *x, int16_t *y)
 {
     *x = (int16_t)last_mouse_x;
     *y = (int16_t)last_mouse_y;
+}
+
+/* Move the emulated position by (dx, dy) counts and publish it to the device now.
+ *
+ * mouse_move() only accumulates a delta; mouse_poll() then spreads it over emulated
+ * time from OS timestamps, so a single call is applied over several POT samples and
+ * depends on host timing. Automation needs the position change to be visible on the
+ * next POT read, in the same way the host mouse driver makes a movement visible, so
+ * this updates the shared position and the published values together. The 1351 masks
+ * the value to 7 bits and wraps, exactly as its hardware counter does. */
+void mouse_inject_relative(int dx, int dy)
+{
+    MOUSE_LOCK();
+    mouse_x = (int16_t)(mouse_x + dx);
+    mouse_y = (int16_t)(mouse_y + dy);
+    last_mouse_x = mouse_x;
+    last_mouse_y = mouse_y;
+    mouse_latest_x = mouse_x;
+    mouse_latest_y = mouse_y;
+    mouse_latest_os_timestamp = mouse_timestamp;
+    MOUSE_UNLOCK();
+}
+
+/* Press or release one button through the same handler the host driver calls, so
+ * the control-port digital lines (1351 left = FIRE, right = UP) change as they do
+ * for a real mouse. */
+void mouse_inject_button(int button, int pressed)
+{
+    switch (button) {
+        case 0:
+            mouse_button_left(pressed ? 1 : 0);
+            break;
+        case 1:
+            mouse_button_right(pressed ? 1 : 0);
+            break;
+        case 2:
+            mouse_button_middle(pressed ? 1 : 0);
+            break;
+        default:
+            break;
+    }
+}
+
+void mouse_get_position(int *x, int *y)
+{
+    MOUSE_LOCK();
+    *x = mouse_x;
+    *y = mouse_y;
+    MOUSE_UNLOCK();
 }
 
 /*
