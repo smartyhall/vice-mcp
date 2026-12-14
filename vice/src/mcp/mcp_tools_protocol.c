@@ -702,7 +702,7 @@ cJSON* mcp_tool_tools_list(cJSON *params)
         } else if (strcmp(name, "vice.mouse.configure") == 0) {
             props = cJSON_CreateObject();
             cJSON_AddItemToObject(props, "port", mcp_prop_number("Control port 1 or 2 (default=1)"));
-            cJSON_AddItemToObject(props, "device", mcp_prop_string("Device name: 1351 (default), smartmouse, micromys, neos, amiga, st, cx22, koalapad, powerpad, paddles, joystick, none"));
+            cJSON_AddItemToObject(props, "device", mcp_prop_string("Device name: 1351 (default) or none to detach it; other VICE pointing devices are not driven by these tools"));
             cJSON_AddItemToObject(props, "enabled", mcp_prop_boolean("Enable host mouse input for a mouse device (default=true)"));
             schema = mcp_schema_object(props, NULL);
 

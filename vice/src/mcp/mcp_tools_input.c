@@ -752,8 +752,9 @@ cJSON* mcp_tool_joystick_tap(cJSON *params)
  * host driver already turns host movement into device state. What was missing was
  * a way to produce that state without the host mouse: these tools call the same
  * mouse.c entry points the host driver calls, so the emulated POT lines and button
- * bits change exactly as they do for a real mouse. Frames are emulated frames, not
- * host milliseconds.
+ * bits change exactly as they do for a real mouse. Only the 1351 is driven and
+ * qualified here; the quadrature devices keep their host-driver-only behaviour.
+ * Frames are emulated frames, not host milliseconds.
  * ========================================================================== */
 
 typedef struct mcp_mouse_device_name_s {
@@ -761,20 +762,15 @@ typedef struct mcp_mouse_device_name_s {
     int id;
 } mcp_mouse_device_name_t;
 
+/* Only the 1351 is accepted. The other VICE pointing devices stay available to
+ * the host mouse, but they are not driven by these tools: the quadrature devices
+ * (Amiga, ST, CX22) take their phase from the host driver's own accumulation,
+ * which an injected count does not update, so claiming them would promise
+ * movement the guest cannot see. */
 static const mcp_mouse_device_name_t mcp_mouse_device_names[] = {
-    { "none",       JOYPORT_ID_NONE },
-    { "joystick",   JOYPORT_ID_JOYSTICK },
-    { "paddles",    JOYPORT_ID_PADDLES },
-    { "1351",       JOYPORT_ID_MOUSE_1351 },
-    { "smartmouse", JOYPORT_ID_MOUSE_SMART },
-    { "micromys",   JOYPORT_ID_MOUSE_MICROMYS },
-    { "neos",       JOYPORT_ID_MOUSE_NEOS },
-    { "amiga",      JOYPORT_ID_MOUSE_AMIGA },
-    { "st",         JOYPORT_ID_MOUSE_ST },
-    { "cx22",       JOYPORT_ID_MOUSE_CX22 },
-    { "koalapad",   JOYPORT_ID_KOALAPAD },
-    { "powerpad",   JOYPORT_ID_POWERPAD },
-    { NULL,         -1 }
+    { "none", JOYPORT_ID_NONE },
+    { "1351", JOYPORT_ID_MOUSE_1351 },
+    { NULL,   -1 }
 };
 
 static const char *mcp_mouse_button_names[MAX_MOUSE_BUTTONS] = { "left", "right", "middle" };
@@ -794,6 +790,8 @@ static int mcp_mouse_device_id(const char *name)
     return -1;
 }
 
+/* True for every device VICE treats as a mouse, so a second one can be refused
+ * before VICE opens its modal error window. */
 static int mcp_mouse_is_mouse_id(int id)
 {
     switch (id) {
@@ -813,6 +811,12 @@ static int mcp_mouse_is_mouse_id(int id)
     }
 }
 
+/* True for the only device these tools drive and have measured. */
+static int mcp_mouse_is_supported_id(int id)
+{
+    return id == JOYPORT_ID_MOUSE_1351;
+}
+
 /* Where the mouse is attached, and whether host mouse input is enabled.
  * Returns the control port (1 or 2), or 0 with `msg` explaining why not. */
 static int mcp_mouse_ready(char *msg, size_t msg_size)
@@ -830,12 +834,13 @@ static int mcp_mouse_ready(char *msg, size_t msg_size)
     }
     for (i = 0; i < 2; i++) {
         snprintf(name, sizeof(name), "JoyPort%dDevice", i + 1);
-        if (resources_get_int(name, &device) == 0 && mcp_mouse_is_mouse_id(device)) {
+        if (resources_get_int(name, &device) == 0 && mcp_mouse_is_supported_id(device)) {
             return i + 1;
         }
     }
     snprintf(msg, msg_size,
-             "No mouse is attached to a control port. Call vice.mouse.configure first, "
+             "No 1351 is attached to a control port. Only the 1351 is supported by the "
+             "MCP mouse tools; call vice.mouse.configure first, "
              "for example {\"port\": 1, \"device\": \"1351\"}.");
     return 0;
 }
@@ -912,9 +917,10 @@ cJSON* mcp_tool_mouse_configure(cJSON *params)
         id = cJSON_IsString(device_item) ? mcp_mouse_device_id(device_item->valuestring) : -1;
         if (id < 0) {
             return mcp_error(MCP_ERROR_INVALID_PARAMS,
-                             "Unknown device. Use \"1351\", \"smartmouse\", \"micromys\", "
-                             "\"neos\", \"amiga\", \"st\", \"cx22\", \"koalapad\", "
-                             "\"powerpad\", \"paddles\", \"joystick\" or \"none\"");
+                             "device must be \"1351\" or \"none\". The 1351 is the only "
+                             "pointing device these tools are qualified to drive; other "
+                             "VICE mouse devices can still be attached with "
+                             "vice.machine.config.set for the host mouse.");
         }
     } else {
         id = JOYPORT_ID_MOUSE_1351;
@@ -1156,7 +1162,11 @@ cJSON* mcp_tool_mouse_drag(cJSON *params)
         return mcp_error(MCP_ERROR_INVALID_PARAMS,
                          "A scheduled mouse move is still running; wait for its frames to pass");
     }
-    if (add_pending_mouse_release(button, frames) < 0) {
+    /* Release one frame after the last movement frame, not on it. The guest
+     * reads POT and the button lines while the CPU runs a frame, so releasing
+     * together with the final movement would hide the end of the drag. A
+     * one-frame drag would then never be seen as a drag at all. */
+    if (add_pending_mouse_release(button, frames + 1) < 0) {
         pending_mouse_move.active = 0;
         return mcp_error(MCP_ERROR_INVALID_PARAMS,
                          "That button already has a scheduled release; release it or wait");

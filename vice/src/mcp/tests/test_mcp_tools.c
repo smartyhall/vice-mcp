@@ -10193,10 +10193,11 @@ TEST(memory_banks_returns_valid_response)
 /* ===================================================================
  * Mouse / pointing device tests
  *
- * The 1351 and the other control-port mice are host-mouse-backed in VICE.
- * These cover the automation entry points that drive the same device state
- * without a host mouse: configuration, relative movement, independent buttons,
- * click/hold/release and drag, all counted in emulated frames.
+ * The 1351 is host-mouse-backed in VICE, like the other control-port mice;
+ * it is the only one these tools drive. These cover the automation entry
+ * points that write the same device state without a host mouse:
+ * configuration, relative movement, independent buttons, click/hold/release
+ * and drag, all counted in emulated frames.
  * =================================================================== */
 
 extern void test_mouse_reset(void);
@@ -10326,6 +10327,71 @@ TEST(mouse_configure_rejects_unknown_device_and_port)
     response = mcp_tool_mouse_configure(params);
     cJSON_Delete(params);
     ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* The quadrature devices and the other VICE mice stay available to the host
+ * mouse, but these tools do not claim to drive them: configure accepts only the
+ * 1351 (and none to detach it). */
+TEST(mouse_configure_rejects_unqualified_devices)
+{
+    static const char *devices[] = {
+        "smartmouse", "micromys", "neos", "amiga", "st", "cx22",
+        "koalapad", "powerpad", "paddles", "joystick"
+    };
+    unsigned int i;
+    cJSON *params, *response, *message;
+
+    for (i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+        int device = -1;
+        int enabled = -1;
+
+        mouse_test_reset_all();
+        test_resources_set("JoyPort1Device", 0);
+        test_resources_set("Mouse", 0);
+
+        params = cJSON_CreateObject();
+        cJSON_AddStringToObject(params, "device", devices[i]);
+        response = mcp_tool_mouse_configure(params);
+        cJSON_Delete(params);
+
+        ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+        message = response != NULL ? cJSON_GetObjectItem(response, "message") : NULL;
+        ASSERT_NOT_NULL(message);
+        ASSERT_TRUE(strstr(message->valuestring, "1351") != NULL);
+        ASSERT_TRUE(resources_get_int("JoyPort1Device", &device) == 0);
+        ASSERT_INT_EQ(device, 0);
+        ASSERT_TRUE(resources_get_int("Mouse", &enabled) == 0);
+        ASSERT_INT_EQ(enabled, 0);
+        cJSON_Delete(response);
+    }
+    mouse_test_reset_all();
+}
+
+/* A device attached by other means is not silently driven: the tools name the
+ * 1351 instead. SmartMouse (8) is a mouse-type device that is not qualified. */
+TEST(mouse_move_refuses_an_unsupported_attached_device)
+{
+    cJSON *params, *response, *message = NULL;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 8);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 1);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    response = mcp_tool_mouse_move(params);
+    cJSON_Delete(params);
+
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    if (response != NULL) {
+        message = cJSON_GetObjectItem(response, "message");
+    }
+    ASSERT_NOT_NULL(message);
+    ASSERT_TRUE(strstr(message->valuestring, "1351") != NULL);
+    ASSERT_INT_EQ(test_mouse_move_calls(), 0);
     cJSON_Delete(response);
     mouse_test_reset_all();
 }
@@ -10491,8 +10557,8 @@ TEST(mouse_click_releases_after_frames)
     mouse_test_reset_all();
 }
 
-/* A drag holds the button while the pointer moves and releases it on the last
- * frame of the movement. */
+/* A drag holds the button while the pointer moves and releases it one frame
+ * after the last movement, so the guest has seen the final position. */
 TEST(mouse_drag_holds_while_moving)
 {
     cJSON *params, *response;
@@ -10523,6 +10589,40 @@ TEST(mouse_drag_holds_while_moving)
     test_frame_run();
     ASSERT_INT_EQ(test_mouse_get_x(), 8);
     ASSERT_INT_EQ(test_mouse_get_y(), -4);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);  /* seen with the final position */
+    ASSERT_INT_EQ(test_vsync_pending(), 1);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 0);
+    ASSERT_INT_EQ(test_vsync_pending(), 0);
+    mouse_test_reset_all();
+}
+
+/* A one-frame drag must still be a drag: the button is down on the frame the
+ * movement lands, and comes up on the frame after it. */
+TEST(mouse_one_frame_drag_is_seen_with_the_button_down)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+    test_mouse_reset();
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 6);
+    cJSON_AddNumberToObject(params, "dy", 0);
+    cJSON_AddNumberToObject(params, "frames", 1);
+    response = mcp_tool_mouse_drag(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    cJSON_Delete(response);
+
+    ASSERT_INT_EQ(test_mouse_get_x(), 0);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 6);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 6);
     ASSERT_INT_EQ(test_mouse_button_down(0), 0);
     ASSERT_INT_EQ(test_vsync_pending(), 0);
     mouse_test_reset_all();
@@ -11044,16 +11144,19 @@ int main(void)
     RUN_TEST(repeated_holds_release_each_time);
     RUN_TEST(press_without_hold_leaves_key_down);
 
-    /* Mouse / pointing device (1351 and other control-port mice) */
+    /* Mouse / pointing device (the 1351 only) */
     RUN_TEST(mouse_configure_attaches_1351_and_enables_input);
     RUN_TEST(mouse_configure_refuses_a_second_mouse);
     RUN_TEST(mouse_configure_rejects_unknown_device_and_port);
+    RUN_TEST(mouse_configure_rejects_unqualified_devices);
     RUN_TEST(mouse_move_requires_a_configured_mouse);
+    RUN_TEST(mouse_move_refuses_an_unsupported_attached_device);
     RUN_TEST(mouse_move_is_relative_and_reports_position);
     RUN_TEST(mouse_move_over_frames_counts_vsyncs);
     RUN_TEST(mouse_buttons_are_independent);
     RUN_TEST(mouse_click_releases_after_frames);
     RUN_TEST(mouse_drag_holds_while_moving);
+    RUN_TEST(mouse_one_frame_drag_is_seen_with_the_button_down);
     RUN_TEST(mouse_tools_reject_invalid_arguments);
     RUN_TEST(mouse_move_is_refused_when_mouse_input_is_disabled);
     RUN_TEST(mouse_tools_are_advertised);

@@ -1046,12 +1046,12 @@ Set both paddle positions on a C64 control port. The values feed SID POTX/POTY r
 | `y` | number | yes | Y position, integer 0-255 |
 
 #### `vice.mouse.configure`
-Attach a mouse-type device to a control port and enable the host mouse resource it needs. VICE already supports the 1351, SmartMouse, MicroMys, NEOS, Amiga, Atari ST, CX22, KoalaPad and PowerPad as control-port devices, but a mouse device does nothing until `Mouse=1` and nothing can drive it without a host mouse. This tool sets `JoyPort<N>Device` and `Mouse`, reads both back, and refuses a second mouse-type device with -32602 rather than opening a resource-conflict error window.
+Attach the Commodore 1351 to a control port and enable the host mouse resource it needs. VICE supports more control-port pointing devices, but these tools are only measured on the 1351: the quadrature devices (Amiga, Atari ST, CX22) take their phase from the host driver's accumulation, which an injected count does not update. A device does nothing until `Mouse=1` and nothing can drive it without a host mouse. This tool sets `JoyPort<N>Device` and `Mouse`, reads both back, and refuses a second mouse-type device with -32602 rather than opening a resource-conflict error window.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `port` | number | | Control port 1 or 2 (default: 1) |
-| `device` | string | | `1351` (default), `smartmouse`, `micromys`, `neos`, `amiga`, `st`, `cx22`, `koalapad`, `powerpad`, `paddles`, `joystick`, `none` |
+| `device` | string | | `1351` (default) or `none` to detach it |
 | `enabled` | boolean | | Enable host mouse input for a mouse device (default: true). `none` always disables it |
 
 Reply: `port`, `device`, `joyport_device` (the value read back), `mouse_enabled`, `position`.
@@ -1086,14 +1086,14 @@ Press a button now and release it after a number of emulated frames: the frame-r
 | `frames` | number | | Hold for 1-300 emulated frames (default: 2) |
 
 #### `vice.mouse.drag`
-Hold a button and move the pointer by `(dx, dy)` over N emulated frames, then release on the last frame.
+Hold a button and move the pointer by `(dx, dy)` over N emulated frames. The button is released one frame after the last movement frame, so the guest reads the final position and still sees the button down, including for a one-frame drag.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `button` | string \| number | | Button to hold: `left` (default), `right`, `middle` |
 | `dx` | number | yes | Horizontal counts, -32768 to 32767 |
 | `dy` | number | yes | Vertical counts, -32768 to 32767 |
-| `frames` | number | | Move over 1-300 emulated frames, then release (default: 12) |
+| `frames` | number | | Move over 1-300 emulated frames (default: 12); the release follows one frame later |
 
 All five refuse with -32602 when no mouse is configured or `Mouse=0`, and the message names `vice.mouse.configure`.
 
