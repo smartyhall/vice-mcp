@@ -161,6 +161,11 @@ extern cJSON* mcp_tool_keyboard_matrix(cJSON *params);
 extern cJSON* mcp_tool_joystick_set(cJSON *params);
 extern cJSON* mcp_tool_paddle_set(cJSON *params);
 extern cJSON* mcp_tool_joystick_tap(cJSON *params);
+extern cJSON* mcp_tool_mouse_configure(cJSON *params);
+extern cJSON* mcp_tool_mouse_move(cJSON *params);
+extern cJSON* mcp_tool_mouse_button(cJSON *params);
+extern cJSON* mcp_tool_mouse_click(cJSON *params);
+extern cJSON* mcp_tool_mouse_drag(cJSON *params);
 
 /* Tool handlers - Snapshot Management */
 extern cJSON* mcp_tool_snapshot_save(cJSON *params);
