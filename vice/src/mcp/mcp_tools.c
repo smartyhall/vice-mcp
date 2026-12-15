@@ -109,6 +109,11 @@ const mcp_tool_t tool_registry[] = {
     { "vice.joystick.set", "Set joystick state", mcp_tool_joystick_set },
     { "vice.paddle.set", "Set paddle X and Y positions on control port 1 or 2", mcp_tool_paddle_set },
     { "vice.joystick.tap", "Tap joystick direction/fire for a fixed number of frames, then center", mcp_tool_joystick_tap },
+    { "vice.mouse.configure", "Attach the 1351 mouse to control port 1 or 2 (or detach it with none) and enable host mouse input", mcp_tool_mouse_configure },
+    { "vice.mouse.move", "Move the emulated pointing device relative to its current position, over 1-300 emulated frames", mcp_tool_mouse_move },
+    { "vice.mouse.button", "Press or release one mouse button (left, right, middle) independently", mcp_tool_mouse_button },
+    { "vice.mouse.click", "Press a mouse button and release it after 1-300 emulated frames", mcp_tool_mouse_click },
+    { "vice.mouse.drag", "Hold a mouse button and move the pointer by (dx, dy) over emulated frames, then release", mcp_tool_mouse_drag },
 
     /* Phase 4: Advanced Debugging */
     { "vice.disassemble", "Disassemble memory to 6502 instructions", mcp_tool_disassemble },

@@ -463,6 +463,48 @@ int test_paddle_port(void) { return paddle_port; }
 int test_paddle_x(void) { return paddle_x; }
 int test_paddle_y(void) { return paddle_y; }
 
+/* Mouse injection: what the MCP layer asked the emulated mouse to do. */
+static int test_mouse_x;
+static int test_mouse_y;
+static int test_mouse_buttons[3];
+static int test_mouse_relative_calls;
+
+void mouse_inject_relative(int dx, int dy)
+{
+    test_mouse_relative_calls++;
+    test_mouse_x += dx;
+    test_mouse_y += dy;
+}
+
+void mouse_inject_button(int button, int pressed)
+{
+    if (button >= 0 && button < 3) {
+        test_mouse_buttons[button] = pressed ? 1 : 0;
+    }
+}
+
+void mouse_get_position(int *x, int *y)
+{
+    *x = test_mouse_x;
+    *y = test_mouse_y;
+}
+
+void test_mouse_reset(void)
+{
+    test_mouse_x = 0;
+    test_mouse_y = 0;
+    memset(test_mouse_buttons, 0, sizeof(test_mouse_buttons));
+    test_mouse_relative_calls = 0;
+}
+
+int test_mouse_get_x(void) { return test_mouse_x; }
+int test_mouse_get_y(void) { return test_mouse_y; }
+int test_mouse_button_down(int button)
+{
+    return (button >= 0 && button < 3) ? test_mouse_buttons[button] : 0;
+}
+int test_mouse_move_calls(void) { return test_mouse_relative_calls; }
+
 /* Phase 2.4: Disk management stubs */
 int file_system_attach_disk(unsigned int unit, unsigned int drive, const char *filename)
 {

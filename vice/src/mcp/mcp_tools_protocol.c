@@ -699,6 +699,46 @@ cJSON* mcp_tool_tools_list(cJSON *params)
             cJSON_AddItemToArray(required, cJSON_CreateString("y"));
             schema = mcp_schema_object(props, required);
 
+        } else if (strcmp(name, "vice.mouse.configure") == 0) {
+            props = cJSON_CreateObject();
+            cJSON_AddItemToObject(props, "port", mcp_prop_number("Control port 1 or 2 (default=1)"));
+            cJSON_AddItemToObject(props, "device", mcp_prop_string("Device name: 1351 (default) or none to detach it; other VICE pointing devices are not driven by these tools"));
+            cJSON_AddItemToObject(props, "enabled", mcp_prop_boolean("Enable host mouse input for a mouse device (default=true)"));
+            schema = mcp_schema_object(props, NULL);
+
+        } else if (strcmp(name, "vice.mouse.move") == 0) {
+            props = cJSON_CreateObject();
+            cJSON_AddItemToObject(props, "dx", mcp_prop_number("Horizontal movement in counts, relative to the current position (-32768 to 32767)"));
+            cJSON_AddItemToObject(props, "dy", mcp_prop_number("Vertical movement in counts, relative to the current position (-32768 to 32767)"));
+            cJSON_AddItemToObject(props, "frames", mcp_prop_number("Spread the movement over this many emulated frames (1-300, default=1: immediate)"));
+            required = cJSON_CreateArray();
+            cJSON_AddItemToArray(required, cJSON_CreateString("dx"));
+            cJSON_AddItemToArray(required, cJSON_CreateString("dy"));
+            schema = mcp_schema_object(props, required);
+
+        } else if (strcmp(name, "vice.mouse.button") == 0) {
+            props = cJSON_CreateObject();
+            cJSON_AddItemToObject(props, "button", mcp_prop_string("Button: left (default), right or middle"));
+            cJSON_AddItemToObject(props, "pressed", mcp_prop_boolean("true presses, false releases (default=true)"));
+            schema = mcp_schema_object(props, NULL);
+
+        } else if (strcmp(name, "vice.mouse.click") == 0) {
+            props = cJSON_CreateObject();
+            cJSON_AddItemToObject(props, "button", mcp_prop_string("Button: left (default), right or middle"));
+            cJSON_AddItemToObject(props, "frames", mcp_prop_number("Hold the button this many emulated frames before releasing (1-300, default=2)"));
+            schema = mcp_schema_object(props, NULL);
+
+        } else if (strcmp(name, "vice.mouse.drag") == 0) {
+            props = cJSON_CreateObject();
+            cJSON_AddItemToObject(props, "button", mcp_prop_string("Button to hold: left (default), right or middle"));
+            cJSON_AddItemToObject(props, "dx", mcp_prop_number("Horizontal movement in counts (-32768 to 32767)"));
+            cJSON_AddItemToObject(props, "dy", mcp_prop_number("Vertical movement in counts (-32768 to 32767)"));
+            cJSON_AddItemToObject(props, "frames", mcp_prop_number("Spread the move over this many emulated frames, then release (1-300, default=12)"));
+            required = cJSON_CreateArray();
+            cJSON_AddItemToArray(required, cJSON_CreateString("dx"));
+            cJSON_AddItemToArray(required, cJSON_CreateString("dy"));
+            schema = mcp_schema_object(props, required);
+
         /* Phase 4: Advanced Debugging schemas */
         } else if (strcmp(name, "vice.disassemble") == 0) {
             props = cJSON_CreateObject();
@@ -760,9 +800,10 @@ cJSON* mcp_tool_tools_list(cJSON *params)
 
         } else if (strcmp(name, "vice.keyboard.matrix") == 0) {
             props = cJSON_CreateObject();
-            cJSON_AddItemToObject(props, "key", mcp_prop_string("C64 key name (case-insensitive): A-Z, 0-9, SPACE, RETURN, STOP, F1, F3, F5, F7, UP, DOWN, LEFT, RIGHT, "
+            cJSON_AddItemToObject(props, "key", mcp_prop_string("C64 key name (case-insensitive): A-Z, 0-9, SPACE, RETURN, STOP, F1-F8, UP, DOWN, LEFT, RIGHT, "
                 "LSHIFT, RSHIFT, CTRL, CBM, HOME, DEL, POUND, ARROWUP, ARROWLEFT, PLUS, MINUS, ASTERISK, AT, COLON, SEMICOLON, EQUALS, COMMA, PERIOD, SLASH. "
-                "UP and LEFT also press SHIFT (they are SHIFT + CRSR DOWN/RIGHT)"));
+                "UP and LEFT also press SHIFT (they are SHIFT + CRSR DOWN/RIGHT); F2, F4, F6 and F8 also press SHIFT "
+                "(the C64 keyboard has four function keys, so those are SHIFT + F1/F3/F5/F7)"));
             cJSON_AddItemToObject(props, "row", mcp_prop_number("Keyboard matrix row (0-7, alternative to key name)"));
             cJSON_AddItemToObject(props, "col", mcp_prop_number("Keyboard matrix column (0-7, alternative to key name)"));
             cJSON_AddItemToObject(props, "pressed", mcp_prop_boolean("Key pressed state (default: true)"));

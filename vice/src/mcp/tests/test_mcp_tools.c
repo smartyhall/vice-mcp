@@ -10244,6 +10244,616 @@ TEST(memory_banks_returns_valid_response)
     cJSON_Delete(response);
 }
 
+/* ===================================================================
+ * Mouse / pointing device tests
+ *
+ * The 1351 is host-mouse-backed in VICE, like the other control-port mice;
+ * it is the only one these tools drive. These cover the automation entry
+ * points that write the same device state without a host mouse:
+ * configuration, relative movement, independent buttons, click/hold/release
+ * and drag, all counted in emulated frames.
+ * =================================================================== */
+
+extern void test_mouse_reset(void);
+extern int test_mouse_get_x(void);
+extern int test_mouse_get_y(void);
+extern int test_mouse_button_down(int button);
+extern int test_mouse_move_calls(void);
+extern cJSON* mcp_tool_mouse_configure(cJSON *params);
+extern cJSON* mcp_tool_mouse_move(cJSON *params);
+extern cJSON* mcp_tool_mouse_button(cJSON *params);
+extern cJSON* mcp_tool_mouse_click(cJSON *params);
+extern cJSON* mcp_tool_mouse_drag(cJSON *params);
+
+static int mouse_test_error_code(cJSON *response)
+{
+    cJSON *code = response ? cJSON_GetObjectItem(response, "code") : NULL;
+    return code != NULL ? code->valueint : 0;
+}
+
+static void mouse_test_reset_all(void)
+{
+    input_test_reset();
+    test_mouse_reset();
+    test_resources_reset();
+}
+
+static int tools_list_has_name(const char *wanted)
+{
+    cJSON *response = mcp_tool_tools_list(NULL);
+    cJSON *tools = response ? cJSON_GetObjectItem(response, "tools") : NULL;
+    int found = 0;
+
+    if (tools != NULL && cJSON_IsArray(tools)) {
+        int i;
+        for (i = 0; i < cJSON_GetArraySize(tools); i++) {
+            cJSON *name = cJSON_GetObjectItem(cJSON_GetArrayItem(tools, i), "name");
+            if (name != NULL && cJSON_IsString(name) && strcmp(name->valuestring, wanted) == 0) {
+                found = 1;
+                break;
+            }
+        }
+    }
+    cJSON_Delete(response);
+    return found;
+}
+
+/* configure attaches a 1351 to a control port and enables host mouse input. */
+TEST(mouse_configure_attaches_1351_and_enables_input)
+{
+    cJSON *params, *response;
+    int device = -1, enabled = -1;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 0);
+    test_resources_set("Mouse", 0);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "port", 1);
+    cJSON_AddStringToObject(params, "device", "1351");
+    response = mcp_tools_dispatch("vice.mouse.configure", params);
+    cJSON_Delete(params);
+
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    ASSERT_TRUE(reply_has_flag(response, "mouse_enabled"));
+    ASSERT_TRUE(resources_get_int("JoyPort1Device", &device) == 0);
+    ASSERT_INT_EQ(device, 3);              /* JOYPORT_ID_MOUSE_1351 */
+    ASSERT_TRUE(resources_get_int("Mouse", &enabled) == 0);
+    ASSERT_INT_EQ(enabled, 1);
+    cJSON_Delete(response);
+
+    /* "none" detaches the device and disables host mouse input */
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "port", 1);
+    cJSON_AddStringToObject(params, "device", "none");
+    response = mcp_tool_mouse_configure(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    ASSERT_TRUE(resources_get_int("JoyPort1Device", &device) == 0);
+    ASSERT_INT_EQ(device, 0);
+    ASSERT_TRUE(resources_get_int("Mouse", &enabled) == 0);
+    ASSERT_INT_EQ(enabled, 0);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* Only one mouse-type device may be attached: the second is refused with a
+ * parameter error instead of a resource conflict and an error window. */
+TEST(mouse_configure_refuses_a_second_mouse)
+{
+    cJSON *params, *response;
+    int device = -1;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);   /* 1351 */
+    test_resources_set("JoyPort2Device", 0);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "port", 2);
+    cJSON_AddStringToObject(params, "device", "1351");
+    response = mcp_tool_mouse_configure(params);
+    cJSON_Delete(params);
+
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    ASSERT_TRUE(resources_get_int("JoyPort2Device", &device) == 0);
+    ASSERT_INT_EQ(device, 0);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+TEST(mouse_configure_rejects_unknown_device_and_port)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 0);
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "device", "trackball");
+    response = mcp_tool_mouse_configure(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "port", 3);
+    response = mcp_tool_mouse_configure(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* The quadrature devices and the other VICE mice stay available to the host
+ * mouse, but these tools do not claim to drive them: configure accepts only the
+ * 1351 (and none to detach it). */
+TEST(mouse_configure_rejects_unqualified_devices)
+{
+    static const char *devices[] = {
+        "smartmouse", "micromys", "neos", "amiga", "st", "cx22",
+        "koalapad", "powerpad", "paddles", "joystick"
+    };
+    unsigned int i;
+    cJSON *params, *response, *message;
+
+    for (i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+        int device = -1;
+        int enabled = -1;
+
+        mouse_test_reset_all();
+        test_resources_set("JoyPort1Device", 0);
+        test_resources_set("Mouse", 0);
+
+        params = cJSON_CreateObject();
+        cJSON_AddStringToObject(params, "device", devices[i]);
+        response = mcp_tool_mouse_configure(params);
+        cJSON_Delete(params);
+
+        ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+        message = response != NULL ? cJSON_GetObjectItem(response, "message") : NULL;
+        ASSERT_NOT_NULL(message);
+        ASSERT_TRUE(strstr(message->valuestring, "1351") != NULL);
+        ASSERT_TRUE(resources_get_int("JoyPort1Device", &device) == 0);
+        ASSERT_INT_EQ(device, 0);
+        ASSERT_TRUE(resources_get_int("Mouse", &enabled) == 0);
+        ASSERT_INT_EQ(enabled, 0);
+        cJSON_Delete(response);
+    }
+    mouse_test_reset_all();
+}
+
+/* A device attached by other means is not silently driven: the tools name the
+ * 1351 instead. SmartMouse (8) is a mouse-type device that is not qualified. */
+TEST(mouse_move_refuses_an_unsupported_attached_device)
+{
+    cJSON *params, *response, *message = NULL;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 8);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 1);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    response = mcp_tool_mouse_move(params);
+    cJSON_Delete(params);
+
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    if (response != NULL) {
+        message = cJSON_GetObjectItem(response, "message");
+    }
+    ASSERT_NOT_NULL(message);
+    ASSERT_TRUE(strstr(message->valuestring, "1351") != NULL);
+    ASSERT_INT_EQ(test_mouse_move_calls(), 0);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* Without a configured mouse, movement is refused instead of silently doing
+ * nothing to the control port. */
+TEST(mouse_move_requires_a_configured_mouse)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 5);
+    cJSON_AddNumberToObject(params, "dy", -3);
+    response = mcp_tool_mouse_move(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    ASSERT_INT_EQ(test_mouse_move_calls(), 0);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* A move is relative to the current position, and the reply reports the
+ * position the emulated device now sees. */
+TEST(mouse_move_is_relative_and_reports_position)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+    test_mouse_reset();
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 10);
+    cJSON_AddNumberToObject(params, "dy", -4);
+    response = mcp_tool_mouse_move(params);
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(test_mouse_get_x(), 10);
+    ASSERT_INT_EQ(test_mouse_get_y(), -4);
+    ASSERT_TRUE(cJSON_GetObjectItem(response, "position") != NULL);
+    cJSON_Delete(response);
+
+    cJSON_SetNumberValue(cJSON_GetObjectItem(params, "dx"), 2);
+    cJSON_SetNumberValue(cJSON_GetObjectItem(params, "dy"), 1);
+    response = mcp_tool_mouse_move(params);
+    ASSERT_INT_EQ(test_mouse_get_x(), 12);
+    ASSERT_INT_EQ(test_mouse_get_y(), -3);
+    cJSON_Delete(response);
+    cJSON_Delete(params);
+    mouse_test_reset_all();
+}
+
+/* A move spread over frames advances once per vsync and lands exactly on the
+ * requested delta after the last frame. */
+TEST(mouse_move_over_frames_counts_vsyncs)
+{
+    cJSON *params, *response;
+    int frame;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+    test_mouse_reset();
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 10);
+    cJSON_AddNumberToObject(params, "dy", 0);
+    cJSON_AddNumberToObject(params, "frames", 5);
+    response = mcp_tool_mouse_move(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    ASSERT_TRUE(reply_has_flag(response, "scheduled"));
+    cJSON_Delete(response);
+
+    ASSERT_INT_EQ(test_mouse_get_x(), 0);   /* nothing applied in the call itself */
+    for (frame = 1; frame <= 4; frame++) {
+        test_frame_run();
+        ASSERT_INT_EQ(test_mouse_get_x(), 2 * frame);
+    }
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 10);
+    ASSERT_INT_EQ(test_vsync_pending(), 0);
+    mouse_test_reset_all();
+}
+
+/* The buttons are independent: one can be released while another stays down. */
+TEST(mouse_buttons_are_independent)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "left");
+    response = mcp_tool_mouse_button(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    cJSON_Delete(response);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "right");
+    cJSON_Delete(mcp_tool_mouse_button(params));
+    cJSON_Delete(params);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "middle");
+    cJSON_Delete(mcp_tool_mouse_button(params));
+    cJSON_Delete(params);
+
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    ASSERT_INT_EQ(test_mouse_button_down(1), 1);
+    ASSERT_INT_EQ(test_mouse_button_down(2), 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "right");
+    cJSON_AddBoolToObject(params, "pressed", 0);
+    response = mcp_tool_mouse_button(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    cJSON_Delete(response);
+
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    ASSERT_INT_EQ(test_mouse_button_down(1), 0);
+    ASSERT_INT_EQ(test_mouse_button_down(2), 1);
+    mouse_test_reset_all();
+}
+
+/* A click is a press now and a release after the requested number of frames. */
+TEST(mouse_click_releases_after_frames)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "left");
+    cJSON_AddNumberToObject(params, "frames", 3);
+    response = mcp_tool_mouse_click(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    cJSON_Delete(response);
+
+    test_frame_run();
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 0);
+
+    /* A second click of the same button is refused while the first is pending. */
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "frames", 5);
+    cJSON_Delete(mcp_tool_mouse_click(params));
+    response = mcp_tool_mouse_click(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* A drag holds the button while the pointer moves and releases it one frame
+ * after the last movement, so the guest has seen the final position. */
+TEST(mouse_drag_holds_while_moving)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+    test_mouse_reset();
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "left");
+    cJSON_AddNumberToObject(params, "dx", 8);
+    cJSON_AddNumberToObject(params, "dy", -4);
+    cJSON_AddNumberToObject(params, "frames", 4);
+    response = mcp_tool_mouse_drag(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    cJSON_Delete(response);
+
+    test_frame_run();
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 4);
+    ASSERT_INT_EQ(test_mouse_get_y(), -2);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+
+    test_frame_run();
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 8);
+    ASSERT_INT_EQ(test_mouse_get_y(), -4);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);  /* seen with the final position */
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 0);
+    ASSERT_INT_EQ(test_vsync_pending(), 0);
+    mouse_test_reset_all();
+}
+
+/* A click scheduled at the instruction boundary after a vsync must not lose
+ * its first frame to the frame that already ended: a one-frame click stays
+ * down through that boundary and comes up on the next completed frame. */
+TEST(mouse_click_after_vsync_starts_on_the_next_frame)
+{
+    cJSON *params;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+
+    /* A scheduled click keeps frames counting. */
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "frames", 4);
+    cJSON_Delete(mcp_tool_mouse_click(params));
+    cJSON_Delete(params);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+
+    /* The frame ends, then the tool adds a one-frame click on the right. */
+    test_traps_defer(1);
+    test_vsync_frame();
+    test_vsync_run_drain();
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "right");
+    cJSON_AddNumberToObject(params, "frames", 1);
+    cJSON_Delete(mcp_tool_mouse_click(params));
+    cJSON_Delete(params);
+    test_traps_run();
+    test_traps_defer(0);
+    ASSERT_INT_EQ(test_mouse_button_down(1), 1);   /* the ended frame did not count it */
+
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(1), 0);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    mouse_test_reset_all();
+}
+
+/* A drag counts every completed vsync, including frames a multi-frame DMA
+ * services while the CPU cannot reach an instruction boundary: the pointer
+ * moves on each one and the button comes up on the frame after the last. */
+TEST(mouse_drag_counts_vsyncs_while_cpu_is_stalled)
+{
+    cJSON *params;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+    test_mouse_reset();
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "left");
+    cJSON_AddNumberToObject(params, "dx", 8);
+    cJSON_AddNumberToObject(params, "dy", 0);
+    cJSON_AddNumberToObject(params, "frames", 2);
+    cJSON_Delete(mcp_tool_mouse_drag(params));
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+
+    test_traps_defer(1);
+    test_frame_stalled();
+    ASSERT_INT_EQ(test_mouse_get_x(), 4);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    test_frame_stalled();
+    ASSERT_INT_EQ(test_mouse_get_x(), 8);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);    /* seen with the final position */
+    test_frame_stalled();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 0);
+    test_traps_defer(0);
+    test_traps_run();
+    mouse_test_reset_all();
+}
+
+/* A machine reset is not a completed video frame for mouse pacing either. */
+TEST(machine_reset_does_not_count_a_mouse_frame)
+{
+    cJSON *params;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "frames", 1);
+    cJSON_Delete(mcp_tool_mouse_click(params));
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+
+    test_traps_defer(1);
+    test_vsync_run_drain();
+    test_traps_run();
+    test_traps_defer(0);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_button_down(0), 0);
+    mouse_test_reset_all();
+}
+
+/* A one-frame drag must still be a drag: the button is down on the frame the
+ * movement lands, and comes up on the frame after it. */
+TEST(mouse_one_frame_drag_is_seen_with_the_button_down)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+    test_mouse_reset();
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 6);
+    cJSON_AddNumberToObject(params, "dy", 0);
+    cJSON_AddNumberToObject(params, "frames", 1);
+    response = mcp_tool_mouse_drag(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), 0);
+    cJSON_Delete(response);
+
+    ASSERT_INT_EQ(test_mouse_get_x(), 0);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 6);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 1);
+    test_frame_run();
+    ASSERT_INT_EQ(test_mouse_get_x(), 6);
+    ASSERT_INT_EQ(test_mouse_button_down(0), 0);
+    ASSERT_INT_EQ(test_vsync_pending(), 0);
+    mouse_test_reset_all();
+}
+
+TEST(mouse_tools_reject_invalid_arguments)
+{
+    cJSON *params, *response;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 1);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 1.5);
+    cJSON_AddNumberToObject(params, "dy", 0);
+    response = mcp_tool_mouse_move(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "button", "side");
+    response = mcp_tool_mouse_button(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "frames", 0);
+    response = mcp_tool_mouse_click(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 4);
+    response = mcp_tool_mouse_drag(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* A disabled mouse is refused with a message that names the fix. */
+TEST(mouse_move_is_refused_when_mouse_input_is_disabled)
+{
+    cJSON *params, *response, *message = NULL;
+
+    mouse_test_reset_all();
+    test_resources_set("JoyPort1Device", 3);
+    test_resources_set("Mouse", 0);
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "dx", 1);
+    cJSON_AddNumberToObject(params, "dy", 1);
+    response = mcp_tool_mouse_move(params);
+    cJSON_Delete(params);
+
+    ASSERT_INT_EQ(mouse_test_error_code(response), MCP_ERROR_INVALID_PARAMS);
+    if (response != NULL) {
+        message = cJSON_GetObjectItem(response, "message");
+    }
+    ASSERT_NOT_NULL(message);
+    ASSERT_TRUE(strstr(message->valuestring, "vice.mouse.configure") != NULL);
+    cJSON_Delete(response);
+    mouse_test_reset_all();
+}
+
+/* All five tools are advertised, with the schemas they need. */
+TEST(mouse_tools_are_advertised)
+{
+    ASSERT_TRUE(tools_list_has_name("vice_mouse_configure"));
+    ASSERT_TRUE(tools_list_has_name("vice_mouse_move"));
+    ASSERT_TRUE(tools_list_has_name("vice_mouse_button"));
+    ASSERT_TRUE(tools_list_has_name("vice_mouse_click"));
+    ASSERT_TRUE(tools_list_has_name("vice_mouse_drag"));
+}
+
 int main(void)
 {
     printf("=== MCP Tools Test Suite ===\n\n");
@@ -10686,6 +11296,26 @@ int main(void)
     RUN_TEST(hold_after_vsync_starts_on_the_next_frame);
     RUN_TEST(hold_counts_vsyncs_while_cpu_is_stalled);
     RUN_TEST(machine_reset_does_not_count_a_frame);
+
+    /* Mouse / pointing device (the 1351 only) */
+    RUN_TEST(mouse_configure_attaches_1351_and_enables_input);
+    RUN_TEST(mouse_configure_refuses_a_second_mouse);
+    RUN_TEST(mouse_configure_rejects_unknown_device_and_port);
+    RUN_TEST(mouse_configure_rejects_unqualified_devices);
+    RUN_TEST(mouse_move_requires_a_configured_mouse);
+    RUN_TEST(mouse_move_refuses_an_unsupported_attached_device);
+    RUN_TEST(mouse_move_is_relative_and_reports_position);
+    RUN_TEST(mouse_move_over_frames_counts_vsyncs);
+    RUN_TEST(mouse_buttons_are_independent);
+    RUN_TEST(mouse_click_releases_after_frames);
+    RUN_TEST(mouse_drag_holds_while_moving);
+    RUN_TEST(mouse_one_frame_drag_is_seen_with_the_button_down);
+    RUN_TEST(mouse_click_after_vsync_starts_on_the_next_frame);
+    RUN_TEST(mouse_drag_counts_vsyncs_while_cpu_is_stalled);
+    RUN_TEST(machine_reset_does_not_count_a_mouse_frame);
+    RUN_TEST(mouse_tools_reject_invalid_arguments);
+    RUN_TEST(mouse_move_is_refused_when_mouse_input_is_disabled);
+    RUN_TEST(mouse_tools_are_advertised);
 
     printf("\n=== Test Results ===\n");
     printf("Tests run:    %d\n", tests_run);
