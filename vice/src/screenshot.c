@@ -83,6 +83,14 @@ static tick_t recording_start_tick;
 static int recording_session_valid;
 static int recording_last_warp_state;
 static int recording_warp_known;
+/* Cumulative cycles before machine resets: maincpu_clk restarts near 0 on a
+ * reset, so this keeps the recording timeline monotonic across resets. */
+static uint64_t recording_clock_offset;
+
+static uint64_t screenshot_recording_clock_now(void)
+{
+    return (uint64_t)maincpu_clk + recording_clock_offset;
+}
 
 static double screenshot_recording_host_elapsed(void)
 {
@@ -112,7 +120,17 @@ void screenshot_recording_note_event(const char *name, const char *detail)
     }
     event->host_elapsed_s = screenshot_recording_host_elapsed();
     event->emulated_frames = recording_stats.frames_submitted;
-    event->emulated_cycles = (uint64_t)maincpu_clk;
+    event->emulated_cycles = screenshot_recording_clock_now();
+}
+
+void screenshot_recording_note_reset(const char *event_name)
+{
+    if (!recording_session_valid) {
+        return;
+    }
+    /* Timestamp the reset with the cycle counter before it restarts. */
+    screenshot_recording_note_event(event_name, NULL);
+    recording_clock_offset += (uint64_t)maincpu_clk;
 }
 
 void screenshot_recording_note_sync_warning(double behind_ms)
@@ -140,7 +158,7 @@ void screenshot_recording_get_stats(screenshot_recording_stats_t *stats)
     stats->warp_mode = vsync_get_warp_mode() ? 1 : 0;
     if (stats->active) {
         stats->host_elapsed_s = screenshot_recording_host_elapsed();
-        stats->emulated_cycles_now = (uint64_t)maincpu_clk;
+        stats->emulated_cycles_now = screenshot_recording_clock_now();
     }
 }
 
@@ -331,9 +349,10 @@ int screenshot_save(const char *drvname, const char *filename,
         recording_event_count = 0;
         recording_session_valid = 1;
         recording_start_tick = tick_now();
+        recording_clock_offset = 0;
         recording_stats.started_unix_s = (int64_t)time(NULL);
-        recording_stats.emulated_cycles_start = (uint64_t)maincpu_clk;
-        recording_stats.emulated_cycles_now = (uint64_t)maincpu_clk;
+        recording_stats.emulated_cycles_start = screenshot_recording_clock_now();
+        recording_stats.emulated_cycles_now = recording_stats.emulated_cycles_start;
         recording_stats.warp_mode_at_start = vsync_get_warp_mode() ? 1 : 0;
         recording_last_warp_state = recording_stats.warp_mode_at_start;
         recording_warp_known = 1;
@@ -401,8 +420,8 @@ int screenshot_record(void)
     }
 
     recording_stats.frames_submitted++;
-    recording_stats.emulated_cycles_now = (uint64_t)maincpu_clk;
-    recording_stats.last_video_cycle = (uint64_t)maincpu_clk;
+    recording_stats.emulated_cycles_now = screenshot_recording_clock_now();
+    recording_stats.last_video_cycle = recording_stats.emulated_cycles_now;
     {
         int warp_now = vsync_get_warp_mode() ? 1 : 0;
         if (recording_warp_known && warp_now != recording_last_warp_state) {
@@ -446,7 +465,7 @@ void screenshot_stop_recording(void)
         return;
     }
 
-    recording_stats.emulated_cycles_now = (uint64_t)maincpu_clk;
+    recording_stats.emulated_cycles_now = screenshot_recording_clock_now();
     recording_stats.host_elapsed_s = screenshot_recording_host_elapsed();
     {
         char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];

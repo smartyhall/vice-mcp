@@ -1009,7 +1009,8 @@ Return recording state and diagnostics. No parameters. Reply groups values by
 how they were obtained:
 
 * `measured`: `host_elapsed_s`, `emulated_cycles_start`,
-  `emulated_cycles_now`, `emulated_cycles_elapsed`, `emulated_frames`,
+  `emulated_cycles_now`, `emulated_cycles_elapsed` (monotonic across machine
+  resets; cycles before each reset are accumulated), `emulated_frames`,
   `frames_submitted`, `frames_encoded`, `frames_skipped_warp`, `frames_failed`,
   `warp_transitions`, `last_video_cycle`, `sound_sync_warnings`,
   `max_sync_behind_ms`, and `audio` (`active`, `sample_rate`, `channels`,

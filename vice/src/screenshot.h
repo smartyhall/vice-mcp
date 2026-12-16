@@ -181,6 +181,7 @@ void screenshot_recording_get_stats(screenshot_recording_stats_t *stats);
 int screenshot_recording_event_count(void);
 int screenshot_recording_event_get(int index, screenshot_recording_event_t *event);
 void screenshot_recording_note_event(const char *name, const char *detail);
+void screenshot_recording_note_reset(const char *event_name);
 void screenshot_recording_note_sync_warning(double behind_ms);
 void screenshot_prepare_reopen(void);
 void screenshot_try_reopen(void);
