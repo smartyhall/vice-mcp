@@ -96,6 +96,12 @@ const mcp_tool_t tool_registry[] = {
     /* Machine control */
     { "vice.machine.reset", "Reset the machine (soft or hard reset)", mcp_tool_machine_reset },
 
+    /* Native movie recording */
+    { "vice.recording.capabilities", "Enumerate native recording drivers, containers, codecs and machine timing", mcp_tool_recording_capabilities },
+    { "vice.recording.start", "Start a native movie recording to an explicit file path", mcp_tool_recording_start },
+    { "vice.recording.stop", "Stop and finalize the active native recording", mcp_tool_recording_stop },
+    { "vice.recording.status", "Report recording state, diagnostics and the event log", mcp_tool_recording_status },
+
     /* Phase 2.5: Display Capture */
     { "vice.display.screenshot", "Capture screenshot of the VIC-II or, on x128, the VDC (to file or base64)", mcp_tool_display_screenshot },
     { "vice.display.get_dimensions", "Get the dimensions of the VIC-II or, on x128, the VDC display", mcp_tool_display_get_dimensions },

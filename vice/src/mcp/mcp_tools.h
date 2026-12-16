@@ -43,6 +43,7 @@
 #define MCP_ERROR_INVALID_ADDRESS  -32002  /* Address out of range */
 #define MCP_ERROR_INVALID_VALUE    -32003  /* Value out of range */
 #define MCP_ERROR_SNAPSHOT_FAILED  -32004  /* Snapshot operation failed */
+#define MCP_ERROR_RECORDING_FAILED -32005  /* Recording state or finalization error */
 
 /** @brief Static catastrophic error JSON response for OOM situations. */
 extern const char * const CATASTROPHIC_ERROR_JSON;
@@ -149,6 +150,12 @@ extern cJSON* mcp_tool_autostart(cJSON *params);
 /* Tool handlers - Phase 2.5: Display Capture */
 extern cJSON* mcp_tool_display_screenshot(cJSON *params);
 extern cJSON* mcp_tool_display_get_dimensions(cJSON *params);
+
+/* Tool handlers - Native movie recording */
+extern cJSON* mcp_tool_recording_capabilities(cJSON *params);
+extern cJSON* mcp_tool_recording_start(cJSON *params);
+extern cJSON* mcp_tool_recording_stop(cJSON *params);
+extern cJSON* mcp_tool_recording_status(cJSON *params);
 
 /* Tool handlers - Phase 3.1: Input Control */
 extern cJSON* mcp_tool_keyboard_type(cJSON *params);

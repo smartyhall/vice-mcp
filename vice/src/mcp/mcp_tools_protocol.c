@@ -519,6 +519,29 @@ cJSON* mcp_tool_tools_list(cJSON *params)
             /* No required params - all optional */
             schema = mcp_schema_object(props, NULL);
 
+        } else if (strcmp(name, "vice.recording.capabilities") == 0 ||
+                   strcmp(name, "vice.recording.stop") == 0 ||
+                   strcmp(name, "vice.recording.status") == 0) {
+            schema = mcp_schema_empty();
+
+        } else if (strcmp(name, "vice.recording.start") == 0) {
+            props = cJSON_CreateObject();
+            cJSON_AddItemToObject(props, "path", mcp_prop_string(
+                "Explicit output file path for the recording (required; the directory must exist)"));
+            cJSON_AddItemToObject(props, "driver", mcp_prop_string(
+                "Native recording driver from vice.recording.capabilities: ZMBV (default, lossless) or FFMPEG"));
+            cJSON_AddItemToObject(props, "container", mcp_prop_string(
+                "Container/format from the driver's format list (for ZMBV: avi or raw)"));
+            cJSON_AddItemToObject(props, "video_codec", mcp_prop_string(
+                "Video codec name or numeric id from the selected container's list"));
+            cJSON_AddItemToObject(props, "audio_codec", mcp_prop_string(
+                "Audio codec name or numeric id from the selected container's list"));
+            cJSON_AddItemToObject(props, "overwrite", mcp_prop_boolean(
+                "Replace an existing output file (default: false; an existing file is refused)"));
+            required = cJSON_CreateArray();
+            cJSON_AddItemToArray(required, cJSON_CreateString("path"));
+            schema = mcp_schema_object(props, required);
+
         } else if (strcmp(name, "vice.display.screenshot") == 0) {
             props = cJSON_CreateObject();
             cJSON_AddItemToObject(props, "path", mcp_prop_string("File path to save screenshot (optional if return_base64=true)"));

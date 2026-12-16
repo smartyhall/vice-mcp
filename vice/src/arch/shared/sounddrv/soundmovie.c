@@ -31,6 +31,7 @@
 #include <string.h>
 
 #include "log.h"
+#include "maincpu.h"
 #include "sound.h"
 #include "resources.h"
 #include "types.h"
@@ -39,9 +40,24 @@
 
 static soundmovie_buffer_t *buffer = NULL;
 static soundmovie_funcs_t  *funcs = NULL;
+static soundmovie_stats_t movie_stats;
+
+void soundmovie_get_stats(soundmovie_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    *stats = movie_stats;
+    if (movie_stats.active && buffer != NULL) {
+        stats->buffer_used = buffer->used;
+        stats->buffer_size = buffer->size;
+    }
+}
 
 int soundmovie_start(soundmovie_funcs_t *f)
 {
+    memset(&movie_stats, 0, sizeof(movie_stats));
+    movie_stats.active = 1;
     funcs = f;
 
     resources_set_string("SoundRecordDeviceName", "soundmovie");
@@ -52,11 +68,15 @@ int soundmovie_start(soundmovie_funcs_t *f)
 int soundmovie_stop(void)
 {
     resources_set_string("SoundRecordDeviceName", "");
+    movie_stats.active = 0;
     return 0;
 }
 
 static int soundmovie_init(const char *param, int *speed, int *fragsize, int *fragnr, int *channels)
 {
+    movie_stats.sample_rate = *speed;
+    movie_stats.channels = *channels;
+    movie_stats.active = 1;
     if ((funcs != NULL) && (funcs->init != NULL)) {
         return funcs->init(*speed, *channels, &buffer);
     }
@@ -79,6 +99,10 @@ static int soundmovie_write(int16_t *pbuf, size_t nr)
     }
 
     buffer_size = buffer->size;
+    if (movie_stats.channels > 0) {
+        movie_stats.samples_submitted += (uint64_t)(nr / (size_t)movie_stats.channels);
+    }
+    movie_stats.last_write_cycle = (uint64_t)maincpu_clk;
     while (copied < nr) {
         samples_to_copy = buffer_size - buffer->used;
         if (samples_to_copy > (int)(nr - copied)) {
@@ -89,6 +113,11 @@ static int soundmovie_write(int16_t *pbuf, size_t nr)
         buffer->used += samples_to_copy;
         copied += (size_t)samples_to_copy;
         if (buffer->used == buffer_size) {
+            if (movie_stats.channels > 0) {
+                movie_stats.samples_encoded += (uint64_t)(buffer->used / movie_stats.channels);
+            }
+            movie_stats.encode_calls++;
+            movie_stats.last_encode_cycle = (uint64_t)maincpu_clk;
             funcs->encode(buffer);
             buffer->used = 0;
         }
@@ -100,6 +129,7 @@ static int soundmovie_write(int16_t *pbuf, size_t nr)
 
 static void soundmovie_close(void)
 {
+    movie_stats.active = 0;
     if ((funcs != NULL) && (funcs->close != NULL)) {
         funcs->close();
     }

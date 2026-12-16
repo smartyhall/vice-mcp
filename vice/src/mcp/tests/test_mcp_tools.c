@@ -28,6 +28,7 @@
 #define MCP_ERROR_INVALID_PARAMS   -32602
 #define MCP_ERROR_INTERNAL_ERROR   -32603
 #define MCP_ERROR_NOT_IMPLEMENTED  -32000
+#define MCP_ERROR_RECORDING_FAILED -32005
 
 /* MCP tool function declarations */
 extern cJSON* mcp_tool_ping(cJSON *params);
@@ -10927,6 +10928,363 @@ TEST(mouse_tools_are_advertised)
     ASSERT_TRUE(tools_list_has_name("vice_mouse_drag"));
 }
 
+/* --- Native movie recording tools ---------------------------------------- */
+
+extern cJSON* mcp_tool_recording_capabilities(cJSON *params);
+extern cJSON* mcp_tool_recording_start(cJSON *params);
+extern cJSON* mcp_tool_recording_stop(cJSON *params);
+extern cJSON* mcp_tool_recording_status(cJSON *params);
+extern void test_recording_reset(void);
+extern void test_recording_set_save_failure(int fail);
+extern void test_recording_set_counters(uint64_t submitted, uint64_t recorded,
+                                        uint64_t skipped_warp, uint64_t failed,
+                                        double host_elapsed_s, uint64_t warp_transitions,
+                                        uint64_t sync_warnings, double max_sync_behind_ms);
+extern void test_recording_set_cycles(uint64_t start_cycle, uint64_t now_cycle);
+extern void test_recording_set_warp_at_start(int warp);
+extern void test_recording_add_event(const char *name, const char *detail,
+                                     double host_elapsed_s, uint64_t frames, uint64_t cycles);
+extern void test_soundmovie_set_counters(int active, int sample_rate, int channels,
+                                         uint64_t submitted, uint64_t encoded,
+                                         uint64_t encode_calls, int buffer_used, int buffer_size);
+extern void vsync_set_warp_mode(int val);
+
+static cJSON *recording_start_request(const char *driver, const char *container,
+                                      const char *path, int overwrite)
+{
+    cJSON *params = cJSON_CreateObject();
+    if (driver != NULL) {
+        cJSON_AddStringToObject(params, "driver", driver);
+    }
+    if (container != NULL) {
+        cJSON_AddStringToObject(params, "container", container);
+    }
+    if (path != NULL) {
+        cJSON_AddStringToObject(params, "path", path);
+    }
+    if (overwrite) {
+        cJSON_AddBoolToObject(params, "overwrite", 1);
+    }
+    return params;
+}
+
+static int response_message_contains(cJSON *response, const char *needle)
+{
+    cJSON *message = cJSON_GetObjectItem(response, "message");
+    return (message != NULL && cJSON_IsString(message) &&
+            strstr(message->valuestring, needle) != NULL);
+}
+
+TEST(recording_tools_are_advertised)
+{
+    ASSERT_TRUE(tools_list_has_name("vice_recording_capabilities"));
+    ASSERT_TRUE(tools_list_has_name("vice_recording_start"));
+    ASSERT_TRUE(tools_list_has_name("vice_recording_stop"));
+    ASSERT_TRUE(tools_list_has_name("vice_recording_status"));
+}
+
+TEST(recording_capabilities_lists_native_drivers)
+{
+    cJSON *response, *drivers, *machine, *defaults;
+    int i, found_zmbv = 0, found_ffmpeg = 0;
+
+    test_recording_reset();
+    test_resources_reset();
+    response = mcp_tool_recording_capabilities(NULL);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(response_code(response) == 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "status")->valuestring, "ok");
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "native_recording")));
+    drivers = cJSON_GetObjectItem(response, "drivers");
+    ASSERT_NOT_NULL(drivers);
+    ASSERT_TRUE(cJSON_IsArray(drivers));
+    for (i = 0; i < cJSON_GetArraySize(drivers); i++) {
+        cJSON *drv = cJSON_GetArrayItem(drivers, i);
+        cJSON *name = cJSON_GetObjectItem(drv, "name");
+        ASSERT_NOT_NULL(name);
+        if (strcmp(name->valuestring, "ZMBV") == 0) {
+            cJSON *formats = cJSON_GetObjectItem(drv, "formats");
+            found_zmbv = 1;
+            ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(drv, "lossless")));
+            ASSERT_NOT_NULL(formats);
+            ASSERT_TRUE(cJSON_GetArraySize(formats) >= 2);
+        } else if (strcmp(name->valuestring, "FFMPEG") == 0) {
+            found_ffmpeg = 1;
+            ASSERT_NOT_NULL(cJSON_GetObjectItem(drv, "external_requirement"));
+        }
+    }
+    ASSERT_TRUE(found_zmbv);
+    ASSERT_TRUE(found_ffmpeg);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_NOT_NULL(machine);
+    ASSERT_TRUE(cJSON_GetObjectItem(machine, "fps")->valuedouble > 50.0);
+    ASSERT_TRUE(cJSON_GetObjectItem(machine, "fps")->valuedouble < 50.3);
+    defaults = cJSON_GetObjectItem(response, "current_driver_settings");
+    ASSERT_NOT_NULL(defaults);
+    cJSON_Delete(response);
+}
+
+TEST(recording_start_rejects_invalid_requests)
+{
+    cJSON *params, *response;
+    FILE *f;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+
+    /* Missing path. */
+    params = recording_start_request("ZMBV", NULL, NULL, 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* Unknown driver and container. */
+    params = recording_start_request("NOPE", NULL, "/tmp/vice_mcp_rec_out.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = recording_start_request("ZMBV", "mp4", "/tmp/vice_mcp_rec_out.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* Missing output directory. */
+    params = recording_start_request("ZMBV", NULL,
+                                     "./vice_mcp_recording_missing_dir/out.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    ASSERT_TRUE(response_message_contains(response, "does not exist"));
+    cJSON_Delete(response);
+
+    /* A directory cannot be the output path. */
+    params = recording_start_request("ZMBV", NULL, ".", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    ASSERT_TRUE(response_message_contains(response, "directory"));
+    cJSON_Delete(response);
+
+    /* Existing file is refused unless overwrite=true. */
+    f = fopen("./vice_mcp_recording_exists.avi", "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("existing", f);
+    fclose(f);
+    params = recording_start_request("ZMBV", NULL, "./vice_mcp_recording_exists.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    ASSERT_TRUE(response_message_contains(response, "already exists"));
+    cJSON_Delete(response);
+    remove("./vice_mcp_recording_exists.avi");
+
+    /* Stop without an active recording. */
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    cJSON_Delete(response);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_start_and_duplicate_start_refused)
+{
+    cJSON *params, *response;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_out.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "status")->valuestring, "recording");
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "lossless")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "driver")->valuestring, "ZMBV");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "container")->valuestring, "AVI");
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(test_canvas_last_requested(), 0);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_out2.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    ASSERT_TRUE(response_message_contains(response, "already active"));
+    cJSON_Delete(response);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_start_failure_reports_error)
+{
+    cJSON *params, *response;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    test_recording_set_save_failure(1);
+    params = recording_start_request("ZMBV", NULL, "./vice_mcp_recording_fail.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    ASSERT_TRUE(response_message_contains(response, "failed to start"));
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "active")));
+    cJSON_Delete(response);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_stop_validates_output_and_reports_stats)
+{
+    cJSON *params, *response, *measured;
+    FILE *f;
+    const char *path = "./vice_mcp_recording_stop.avi";
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    remove(path);
+    params = recording_start_request("ZMBV", NULL, path, 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    cJSON_Delete(response);
+
+    /* Output file written while recording; stop reports its size and counters. */
+    f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("RIFFdata", f);
+    fclose(f);
+    test_recording_set_counters(120, 120, 0, 0, 2.5, 0, 0, 0.0);
+    test_recording_set_cycles(1000, 985248 * 2 + 1000);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "status")->valuestring, "stopped");
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "active")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "path")->valuestring, path);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "frames_recorded")->valuedouble, 120);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "bytes")->valuedouble, 8);
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "incomplete_due_to_warp")));
+    cJSON_Delete(response);
+
+    /* A second stop has nothing to stop. */
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    cJSON_Delete(response);
+
+    /* Recording with warp-skipped frames reports the recording as incomplete. */
+    params = recording_start_request("ZMBV", NULL, path, 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    cJSON_Delete(response);
+    test_recording_set_counters(150, 20, 130, 0, 1.0, 1, 0, 0.0);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "incomplete_due_to_warp")));
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "frames_skipped_warp")->valuedouble, 130);
+    cJSON_Delete(response);
+
+    /* Missing or empty output is reported as a failed stop. */
+    remove(path);
+    params = recording_start_request("ZMBV", NULL, path, 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    cJSON_Delete(response);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    ASSERT_TRUE(response_message_contains(response, "missing or empty"));
+    cJSON_Delete(response);
+
+    remove(path);
+    test_canvas_reset(0);
+    test_recording_reset();
+    (void)measured;
+}
+
+TEST(recording_status_separates_measured_calculated_estimated)
+{
+    cJSON *params, *response, *measured, *calculated, *estimated, *audio, *events;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    vsync_set_warp_mode(1);
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_status.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "warp_mode_at_start")));
+    ASSERT_NOT_NULL(cJSON_GetObjectItem(response, "warning"));
+    cJSON_Delete(response);
+
+    test_recording_set_warp_at_start(1);
+    test_recording_set_counters(100, 60, 40, 0, 2.0, 2, 1, 12.5);
+    test_recording_set_cycles(1000, 1000 + 985248);
+    test_soundmovie_set_counters(1, 44100, 1, 88200, 88000, 100, 100, 1000);
+    test_recording_add_event("recording_start", "driver=ZMBV", 0.0, 0, 1000);
+    test_recording_add_event("warp_enter", "movie frames are skipped", 0.5, 25, 500000);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "active")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "warp_mode")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "warp_mode_at_start")));
+    measured = cJSON_GetObjectItem(response, "measured");
+    ASSERT_NOT_NULL(measured);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(measured, "frames_submitted")->valuedouble, 100);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(measured, "frames_encoded")->valuedouble, 60);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(measured, "frames_skipped_warp")->valuedouble, 40);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(measured, "warp_transitions")->valuedouble, 2);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(measured, "emulated_cycles_elapsed")->valuedouble,
+                  985248);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(measured, "sound_sync_warnings")->valuedouble, 1);
+    audio = cJSON_GetObjectItem(measured, "audio");
+    ASSERT_NOT_NULL(audio);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(audio, "samples_submitted")->valuedouble, 88200);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(audio, "samples_encoded")->valuedouble, 88000);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(audio, "sample_rate")->valueint, 44100);
+
+    calculated = cJSON_GetObjectItem(response, "calculated");
+    ASSERT_NOT_NULL(calculated);
+    ASSERT_TRUE(cJSON_GetObjectItem(calculated, "fps")->valuedouble > 50.0);
+    ASSERT_TRUE(cJSON_GetObjectItem(calculated, "emulated_duration_s")->valuedouble > 1.9);
+    ASSERT_TRUE(cJSON_GetObjectItem(calculated, "emulated_duration_s")->valuedouble < 2.1);
+
+    estimated = cJSON_GetObjectItem(response, "estimated");
+    ASSERT_NOT_NULL(estimated);
+    ASSERT_TRUE(cJSON_GetObjectItem(estimated, "audio_samples_generated")->valuedouble > 44000);
+    ASSERT_TRUE(cJSON_GetObjectItem(estimated, "audio_samples_generated")->valuedouble < 44200);
+    ASSERT_NOT_NULL(cJSON_GetObjectItem(estimated, "audio_samples_generated_basis"));
+
+    ASSERT_NOT_NULL(cJSON_GetObjectItem(response, "unavailable"));
+    events = cJSON_GetObjectItem(response, "events");
+    ASSERT_NOT_NULL(events);
+    ASSERT_INT_EQ(cJSON_GetArraySize(events), 2);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetArrayItem(events, 1), "event")->valuestring,
+                  "warp_enter");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(cJSON_GetArrayItem(events, 1),
+                                           "emulated_frames")->valuedouble, 25);
+
+    cJSON_Delete(response);
+    vsync_set_warp_mode(0);
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
 int main(void)
 {
     printf("=== MCP Tools Test Suite ===\n\n");
@@ -11391,6 +11749,15 @@ int main(void)
     RUN_TEST(mouse_tools_reject_invalid_arguments);
     RUN_TEST(mouse_move_is_refused_when_mouse_input_is_disabled);
     RUN_TEST(mouse_tools_are_advertised);
+
+    /* Native movie recording tools */
+    RUN_TEST(recording_tools_are_advertised);
+    RUN_TEST(recording_capabilities_lists_native_drivers);
+    RUN_TEST(recording_start_rejects_invalid_requests);
+    RUN_TEST(recording_start_and_duplicate_start_refused);
+    RUN_TEST(recording_start_failure_reports_error);
+    RUN_TEST(recording_stop_validates_output_and_reports_stats);
+    RUN_TEST(recording_status_separates_measured_calculated_estimated);
 
     printf("\n=== Test Results ===\n");
     printf("Tests run:    %d\n", tests_run);

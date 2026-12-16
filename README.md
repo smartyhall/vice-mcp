@@ -72,6 +72,7 @@ entries.
 | **Disk** | `vice.disk.attach` `vice.disk.detach` `vice.disk.list` `vice.disk.read_sector` | Mount D64/D71/D81 images, browse directories, read raw sectors |
 | **Machine** | `vice.machine.reset` `vice.machine.config.get` `vice.machine.config.set` `vice.autostart` | Hard/soft reset, integer resource control (warp, speed, model, control-port devices), program loading |
 | **Display** | `vice.display.screenshot` `vice.display.get_dimensions` | Screen capture to file or base64, display geometry |
+| **Recording** | `vice.recording.capabilities` `vice.recording.start` `vice.recording.stop` `vice.recording.status` | Native lossless ZMBV+PCM or FFMPEG movie recording, finalization and measured diagnostics |
 | **Input** | `vice.keyboard.type` `vice.keyboard.petscii` `vice.keyboard.key_press` `vice.keyboard.key_release` `vice.keyboard.restore` `vice.keyboard.matrix` `vice.keyboard.chord` `vice.joystick.set` `vice.joystick.tap` `vice.paddle.set` `vice.mouse.configure` `vice.mouse.move` `vice.mouse.button` `vice.mouse.click` `vice.mouse.drag` | Keyboard, joystick, paddle and mouse input — text typing, individual keys, direct matrix, RESTORE/NMI, pointer movement and buttons |
 | **Debug** | `vice.disassemble` `vice.symbols.load` `vice.symbols.lookup` `vice.watch.add` `vice.backtrace` `vice.cycles.stopwatch` | Disassembly, symbol files, call stack, cycle-accurate timing |
 | **Snapshots** | `vice.snapshot.save` `vice.snapshot.load` `vice.snapshot.list` `vice.snapshot.delete` | Full emulator state save/restore/replace/delete with JSON metadata |
@@ -933,6 +934,109 @@ Get display dimensions. Returns `display` (as for `vice.display.screenshot`),
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `display` | string | | `vicii` or `vdc`, as for `vice.display.screenshot` |
+
+---
+
+### Native Movie Recording
+
+These tools drive VICE's own graphics output drivers (`ZMBV` and `FFMPEG`) and
+the `soundmovie` audio device, directly through the MCP server. No desktop
+capture or window focus is needed, and the visible GTK3 media dialog is
+unchanged.
+
+Recordings include the emulated machine's framebuffer and SID output at the
+emulator's native resolution and frame rate. They cannot include host window
+decorations, notifications or other applications' audio because VICE never
+sees those pixels or samples.
+
+**Warp-mode limitation:** VICE skips movie frames while warp mode is active,
+and sound is not written to the recording in warp mode. The tools make this
+explicit: `frames_skipped_warp` is measured, `incomplete_due_to_warp` is
+reported by `vice.recording.stop`, and the event log records `warp_enter`,
+`warp_exit` and `warp_active_at_start`. Autostart enables warp by default
+(`AutostartWarp=1`), so call `vice.recording.status` after an autostart, or
+disable warp for the session (`+autostart-warp` / `AutostartWarp=0`), when a
+complete master is needed.
+
+#### `vice.recording.capabilities`
+Enumerate the native recording drivers, containers, codecs, current driver
+settings and machine timing. No parameters. Reply: `native_recording`,
+`active`, `drivers` (each with `name`, `display_name`, `lossless`, a
+`lossless_basis` explanation, `formats` and for FFMPEG its
+`external_requirement`), `current_driver_settings`, `machine`
+(`machine`, `video_standard`, `cycles_per_second`, `cycles_per_frame`, `fps`,
+`fps_basis`, `native_resolution`) and `notes`.
+
+`ZMBV` is lossless (`ZMBV` video with uncompressed PCM audio; containers `avi`
+and `raw`). `FFMPEG` encodes with an external `ffmpeg` executable and is not
+lossless by construction.
+
+#### `vice.recording.start`
+Start recording to an explicit output file. One recording can be active at a
+time. The output directory must exist, and an existing file is refused unless
+`overwrite: true` is passed; a failed start restores driver settings it
+changed. Runs on the emulator thread, like every other MCP tool.
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `path` | string | yes | Output file path; parent directory must exist |
+| `driver` | string | | `ZMBV` (default) or `FFMPEG`; see `vice.recording.capabilities` |
+| `container` | string | | Container/format from the driver list (for ZMBV: `avi` or `raw`) |
+| `video_codec` | string \| number | | Video codec name or id from the selected container |
+| `audio_codec` | string \| number | | Audio codec name or id from the selected container |
+| `overwrite` | boolean | | Replace an existing output file (default: false) |
+
+Reply: `status` (`recording`), `active`, `driver`, `path`, `container`,
+`video_codec`, `video_codec_name`, `audio_codec`, `audio_codec_name`,
+`lossless`, `warp_mode_at_start`, `started_unix_s`, `emulated_cycles_start`,
+`machine`, and `warning` when warp mode is already active. Errors: -32602 for
+missing/invalid arguments, unsupported driver/container/codec, missing
+directory or existing file; -32005 when a recording is already active or the
+driver fails to start.
+
+#### `vice.recording.stop`
+Stop and finalize the active recording (close codecs, write the container
+trailer and release the audio stream). No parameters. Reply: `status`
+(`stopped`), `active`, `driver`, `path`, `bytes`, `frames_submitted`,
+`frames_recorded`, `frames_skipped_warp`, `frames_failed`,
+`emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete_due_to_warp` and
+`machine`. Returns -32005 when no recording is active, or when the stopped
+recording left no file or an empty file (the message includes the frame
+counters). Calling stop from the GUI/another path while recording is also
+safe; the state is cleared before the driver closes.
+
+#### `vice.recording.status`
+Return recording state and diagnostics. No parameters. Reply groups values by
+how they were obtained:
+
+* `measured`: `host_elapsed_s`, `emulated_cycles_start`,
+  `emulated_cycles_now`, `emulated_cycles_elapsed`, `emulated_frames`,
+  `frames_submitted`, `frames_encoded`, `frames_skipped_warp`, `frames_failed`,
+  `warp_transitions`, `last_video_cycle`, `sound_sync_warnings`,
+  `max_sync_behind_ms`, and `audio` (`active`, `sample_rate`, `channels`,
+  `samples_submitted`, `samples_encoded`, `encode_calls`,
+  `buffer_used_int16_values`, `buffer_size_int16_values`,
+  `last_write_cycle`, `last_encode_cycle`). Audio sample counts are
+  per-channel sample frames.
+* `calculated`: `fps` (cycles per second / cycles per frame),
+  `emulated_duration_s` (frames / fps), `host_to_emulated_ratio`,
+  `native_resolution`, and audio buffer occupancy in sample frames.
+* `estimated`: `audio_samples_generated` computed from emulated cycles and
+  sample rate, with a `basis` string that states it is not valid where VICE
+  disables sound emulation (warp mode).
+* `unavailable`: explicit statements for values VICE does not expose:
+  other dropped frames, duplicated frames, audio underruns/overruns, encoder
+  backlog and container timestamps.
+* `events`: up to the latest 128 structured events (`recording_start`,
+  `recording_stop`, `warp_active_at_start`, `warp_enter`, `warp_exit`,
+  `sound_sync_warning`, `machine_reset_soft`, `machine_reset_hard`), each with
+  `host_elapsed_s`, `emulated_frames` and `emulated_cycles`.
+
+A recording started with warp active includes a `warning` in the start reply
+and `warp_mode_at_start: true`. The event log and counters survive stop until
+the next recording starts, so a client can collect final diagnostics after
+finalization. `vice.recording.stop` and `vice.recording.status` run on the
+emulator thread and do not allocate or flush media, so polling them does not
+materially disturb encoding.
 
 ---
 
