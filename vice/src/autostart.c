@@ -72,6 +72,7 @@
 ;
 #include "network.h"
 #include "resources.h"
+#include "screenshot.h"
 #include "snapshot.h"
 #include "tape.h"
 #include "tapecart.h"
@@ -138,6 +139,9 @@ static int copy_virtual_state_to_tde = 0;
 
 /* Flag: warp mode state before booting */
 static int orig_warp_mode = -1;
+/* Flag: warp requested by AutostartWarp but suppressed because a native movie
+ * recording was active. */
+static int autostart_warp_suppressed = 0;
 static int orig_FileSystemDevice8 = -1;
 static int orig_FSDevice8ConvertP00 = -1;
 static int orig_FSDeviceLongNames = -1;
@@ -825,11 +829,29 @@ static void set_warp_mode(int on)
 
 static void enable_warp_if_requested(void)
 {
+    int action;
+
+    autostart_warp_suppressed = 0;
     /* enable warp mode? */
     if (AutostartWarp) {
         orig_warp_mode = vsync_get_warp_mode();
-        if (!orig_warp_mode) {
+        action = autostart_warp_action(AutostartWarp, screenshot_is_recording(),
+                                       orig_warp_mode);
+        if (action == AUTOSTART_WARP_ACTION_ENABLE) {
             set_warp_mode(1);
+        } else if (action == AUTOSTART_WARP_ACTION_SUPPRESS) {
+            autostart_warp_suppressed = 1;
+            log_message(autostart_log,
+                        "Warp mode requested by AutostartWarp but suppressed "
+                        "while a recording is active.");
+            screenshot_recording_note_event("autostart_warp_suppressed",
+                "AutostartWarp requested; warp suppressed to keep the recording complete");
+        } else if (action == AUTOSTART_WARP_ACTION_ALREADY_ACTIVE) {
+            log_message(autostart_log,
+                        "Warp mode is already active during autostart while "
+                        "recording; movie frames will be skipped.");
+            screenshot_recording_note_event("autostart_warp_already_active",
+                "warp already active while recording; movie frames are skipped");
         }
     }
 }
@@ -838,9 +860,11 @@ static void disable_warp_if_was_requested(void)
 {
     /* disable warp mode */
     if (AutostartWarp) {
-        if (!orig_warp_mode) {
+        if (autostart_warp_should_release(AutostartWarp, orig_warp_mode,
+                                          autostart_warp_suppressed)) {
             set_warp_mode(0);
         }
+        autostart_warp_suppressed = 0;
     }
 }
 

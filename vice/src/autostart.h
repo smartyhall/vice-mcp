@@ -82,4 +82,36 @@ void autostart_trigger_monitor(int enable);
 
 int autostart_set_initial_tap_offset(unsigned long offset);
 
+/* Planning for the automatic warp request during autostart. */
+enum {
+    AUTOSTART_WARP_ACTION_NONE = 0,
+    AUTOSTART_WARP_ACTION_ENABLE,
+    AUTOSTART_WARP_ACTION_SUPPRESS,
+    AUTOSTART_WARP_ACTION_ALREADY_ACTIVE
+};
+
+/* Decide what to do with the AutostartWarp request.  Keep a recording complete
+ * by suppressing the request while a native recording is active; never turn
+ * off warp that was already on before autostart. */
+static inline int autostart_warp_action(int requested, int recording_active,
+                                        int warp_current)
+{
+    if (!requested) {
+        return AUTOSTART_WARP_ACTION_NONE;
+    }
+    if (warp_current) {
+        return recording_active ? AUTOSTART_WARP_ACTION_ALREADY_ACTIVE
+                                : AUTOSTART_WARP_ACTION_NONE;
+    }
+    return recording_active ? AUTOSTART_WARP_ACTION_SUPPRESS
+                            : AUTOSTART_WARP_ACTION_ENABLE;
+}
+
+/* True when autostart enabled warp and must turn it off on completion. */
+static inline int autostart_warp_should_release(int requested, int warp_before,
+                                                int suppressed)
+{
+    return requested && !warp_before && !suppressed;
+}
+
 #endif
