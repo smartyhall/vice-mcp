@@ -45,6 +45,7 @@
 #include "vsync.h"
 #include "zfile.h"
 
+#include "screenshot.h"
 #include "snapshot.h"
 
 
@@ -933,6 +934,17 @@ snapshot_t *snapshot_open(const char *filename, uint8_t *major_version_return, u
     current_filename = (char *)filename;
     current_module = NULL;
 
+    /* Loading a snapshot closes and reopens sound.  While a movie recording is
+     * active that can finalize the master and then reopen the same path with
+     * truncation, so refuse the load before any emulated state changes. */
+    if (screenshot_is_recording()) {
+        snapshot_error = SNAPSHOT_RECORDING_ACTIVE_ERROR;
+        log_error(LOG_DEFAULT,
+                  "Cannot load snapshot '%s' while a movie recording is active; stop the recording first.",
+                  filename != NULL ? filename : "(unknown)");
+        return NULL;
+    }
+
     f = zfile_fopen(filename, MODE_READ);
     if (f == NULL) {
         snapshot_error = SNAPSHOT_CANNOT_OPEN_FOR_READ_ERROR;
@@ -1142,6 +1154,9 @@ void snapshot_display_error(void)
             break;
         case SNAPSHOT_CANNOT_OPEN_FOR_READ_ERROR:
             ui_error("Cannot open snapshot %s for reading", current_filename);
+            break;
+        case SNAPSHOT_RECORDING_ACTIVE_ERROR:
+            ui_error("Cannot load snapshot %s while a movie recording is active; stop the recording first", current_filename);
             break;
         case SNAPSHOT_MAGIC_STRING_MISMATCH_ERROR:
             ui_error("Magic string mismatch in snapshot %s", current_filename);

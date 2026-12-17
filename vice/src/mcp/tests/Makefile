@@ -11,6 +11,9 @@ CPPFLAGS += -DHAVE_CONFIG_H \
 	-I.. \
 	-I../.. \
 	-I$(TOP_SRCDIR)/src/lib/cjson \
+	-I$(TOP_SRCDIR)/src/arch/headless \
+	-I$(TOP_SRCDIR)/src/arch/gtk3 \
+	-I$(TOP_SRCDIR)/src/arch/shared \
 	$(LIBMICROHTTPD_CFLAGS)
 CFLAGS ?= -Wall -Wextra -Werror=implicit-function-declaration
 LDLIBS += $(LIBMICROHTTPD_LIBS) -pthread
@@ -19,7 +22,7 @@ OBJS = test_mcp_tools.o vice_stubs.o
 
 .PHONY: all test clean
 
-all: test_mcp_tools
+all: test_mcp_tools test_screenshot_recording
 
 $(LIBMCP):
 	@if [ -f "$(TOP_BUILDDIR)/src/mcp/Makefile" ]; then \
@@ -32,11 +35,16 @@ $(LIBMCP):
 test_mcp_tools: $(OBJS) $(LIBMCP)
 	$(CC) $(LDFLAGS) $(OBJS) $(LIBMCP) $(LDLIBS) -o $@
 
+# Recording-core regressions compile screenshot.c with their own stubs.
+test_screenshot_recording: test_screenshot_recording.o
+	$(CC) $(LDFLAGS) test_screenshot_recording.o $(LDLIBS) -o $@
+
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-test: test_mcp_tools
+test: test_mcp_tools test_screenshot_recording
 	./test_mcp_tools
+	./test_screenshot_recording
 
 clean:
-	rm -f $(OBJS) test_mcp_tools
+	rm -f $(OBJS) test_mcp_tools test_screenshot_recording.o test_screenshot_recording

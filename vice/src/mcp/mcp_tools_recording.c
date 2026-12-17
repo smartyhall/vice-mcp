@@ -675,10 +675,18 @@ cJSON* mcp_tool_recording_start(cJSON *params)
                 drv->name, fmt ? fmt->name : "(default)", path, overwrite);
 
     result = screenshot_save(drv->name, path, canvas);
-    if (result < 0) {
-        snprintf(err, sizeof(err),
-                 "Recorder failed to start (driver=%s path=%s); check the VICE log for the driver error",
-                 drv->name, path);
+    if (result < 0 || !screenshot_is_recording()) {
+        if (result >= 0) {
+            /* Some drivers (FFMPEG executable) stop the recording and return 0
+             * when initialization fails, so the return value is not enough. */
+            snprintf(err, sizeof(err),
+                     "Recorder stopped before recording started (driver=%s path=%s); check the VICE log for the driver error",
+                     drv->name, path);
+        } else {
+            snprintf(err, sizeof(err),
+                     "Recorder failed to start (driver=%s path=%s); check the VICE log for the driver error",
+                     drv->name, path);
+        }
         goto restore_and_fail;
     }
 

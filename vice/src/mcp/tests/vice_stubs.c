@@ -699,6 +699,8 @@ int test_canvas_last_requested(void)
 
 /* Native recording test support ------------------------------------------ */
 
+void screenshot_stop_recording(void);
+
 #define TEST_SCREENSHOT_RECORDING_DRIVER_NAME_LEN 32
 #define TEST_SCREENSHOT_RECORDING_PATH_LEN       1024
 #define TEST_SCREENSHOT_RECORDING_EVENT_NAME_LEN 40
@@ -836,6 +838,7 @@ test_gfxoutput_driver_t *gfxoutput_drivers_iter_next(void)
 
 static int test_recording_active = 0;
 static int test_recording_fail_save = 0;
+static int test_recording_fail_silent = 0;
 static test_screenshot_recording_stats_t test_recording_stats;
 static test_screenshot_recording_event_t test_recording_events[TEST_SCREENSHOT_RECORDING_MAX_EVENTS];
 static int test_recording_event_count = 0;
@@ -845,6 +848,7 @@ void test_recording_reset(void)
 {
     test_recording_active = 0;
     test_recording_fail_save = 0;
+    test_recording_fail_silent = 0;
     memset(&test_recording_stats, 0, sizeof(test_recording_stats));
     memset(test_recording_events, 0, sizeof(test_recording_events));
     test_recording_event_count = 0;
@@ -854,6 +858,13 @@ void test_recording_reset(void)
 void test_recording_set_save_failure(int fail)
 {
     test_recording_fail_save = fail ? 1 : 0;
+    test_recording_fail_silent = 0;
+}
+
+void test_recording_set_silent_failure(int fail)
+{
+    test_recording_fail_silent = fail ? 1 : 0;
+    test_recording_fail_save = 0;
 }
 
 void test_recording_set_counters(uint64_t submitted, uint64_t recorded,
@@ -922,6 +933,11 @@ int screenshot_save(const char *drvname, const char *filename, void *canvas)
     }
     if (test_recording_fail_save) {
         return -1;
+    }
+    if (test_recording_fail_silent) {
+        /* Mimic ffmpegexedrv_save(): stop the recording but return 0. */
+        screenshot_stop_recording();
+        return 0;
     }
     test_recording_active = 1;
     memset(&test_recording_stats, 0, sizeof(test_recording_stats));
@@ -1005,13 +1021,44 @@ int archdep_stat(const char *filename, size_t *len, unsigned int *isdir)
     return 0;
 }
 
+#define MAX_TEST_STR_RESOURCES 16
+static struct { char name[64]; char value[128]; } test_str_resources[MAX_TEST_STR_RESOURCES];
+static int test_str_resource_count = 0;
+
 int resources_get_string(const char *name, const char **value_return)
 {
-    (void)name;
+    int i;
     if (value_return != NULL) {
         *value_return = NULL;
     }
+    for (i = 0; i < test_str_resource_count; i++) {
+        if (strcmp(test_str_resources[i].name, name) == 0) {
+            if (value_return != NULL) {
+                *value_return = test_str_resources[i].value;
+            }
+            return 0;
+        }
+    }
     return -1;
+}
+
+void test_resources_set_string(const char *name, const char *value)
+{
+    int i;
+    for (i = 0; i < test_str_resource_count; i++) {
+        if (strcmp(test_str_resources[i].name, name) == 0) {
+            snprintf(test_str_resources[i].value,
+                     sizeof(test_str_resources[i].value), "%s", value ? value : "");
+            return;
+        }
+    }
+    if (test_str_resource_count < MAX_TEST_STR_RESOURCES) {
+        snprintf(test_str_resources[test_str_resource_count].name,
+                 sizeof(test_str_resources[test_str_resource_count].name), "%s", name);
+        snprintf(test_str_resources[test_str_resource_count].value,
+                 sizeof(test_str_resources[test_str_resource_count].value), "%s", value ? value : "");
+        test_str_resource_count++;
+    }
 }
 
 /* =============================================================================
@@ -2106,6 +2153,7 @@ int resources_query_type(const char *name) {
 
 void test_resources_reset(void) {
     test_resource_count = 0;
+    test_str_resource_count = 0;
     stub_warp_mode = 0;
     test_reject_name[0] = '\0';
 }
@@ -2141,8 +2189,7 @@ int resources_register_string(void *resources) {
 }
 
 int resources_set_string(const char *name, const char *value) {
-    (void)name;
-    (void)value;
+    test_resources_set_string(name, value);
     return 0;
 }
 

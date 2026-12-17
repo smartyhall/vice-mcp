@@ -1004,6 +1004,11 @@ recording left no file or an empty file (the message includes the frame
 counters). Calling stop from the GUI/another path while recording is also
 safe; the state is cleared before the driver closes.
 
+The start reply only reports `active: true` when the driver is still recording
+after `screenshot_save()` returns; a driver that stops the recording and
+returns zero (for example the FFMPEG executable when its input fails) is
+reported as an error, and changed driver resources are restored.
+
 #### `vice.recording.status`
 Return recording state and diagnostics. No parameters. Reply groups values by
 how they were obtained:
@@ -1029,8 +1034,14 @@ how they were obtained:
   backlog and container timestamps.
 * `events`: up to the latest 128 structured events (`recording_start`,
   `recording_stop`, `warp_active_at_start`, `warp_enter`, `warp_exit`,
-  `sound_sync_warning`, `machine_reset_soft`, `machine_reset_hard`), each with
-  `host_elapsed_s`, `emulated_frames` and `emulated_cycles`.
+  `sound_sync_warning`, `machine_reset_soft`, `machine_reset_hard`,
+  `snapshot_reopen_blocked`), each with `host_elapsed_s`, `emulated_frames`
+  and `emulated_cycles`.
+
+Loading a snapshot while a recording is active is refused (`vice.snapshot.load`
+returns an error and `snapshot_open()` fails), because the SID sound reset
+would otherwise stop the recorder and reopen the same path with truncation.
+The active master stays intact; stop the recording first.
 
 A recording started with warp active includes a `warning` in the start reply
 and `warp_mode_at_start: true`. The event log and counters survive stop until

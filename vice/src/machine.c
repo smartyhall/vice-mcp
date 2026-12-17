@@ -251,6 +251,9 @@ void machine_reset(void)
 {
     log_message(maincpu_log, "RESET.");
 
+    /* maincpu_clk has just restarted near 0; close the recording cycle epoch. */
+    screenshot_recording_clock_reset();
+
     is_jammed = false;
 
     if (jam_reason) {

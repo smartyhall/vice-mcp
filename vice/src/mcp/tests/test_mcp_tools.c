@@ -10936,6 +10936,9 @@ extern cJSON* mcp_tool_recording_stop(cJSON *params);
 extern cJSON* mcp_tool_recording_status(cJSON *params);
 extern void test_recording_reset(void);
 extern void test_recording_set_save_failure(int fail);
+extern void test_recording_set_silent_failure(int fail);
+extern void test_resources_set_string(const char *name, const char *value);
+extern int resources_get_string(const char *name, const char **value_return);
 extern void test_recording_set_counters(uint64_t submitted, uint64_t recorded,
                                         uint64_t skipped_warp, uint64_t failed,
                                         double host_elapsed_s, uint64_t warp_transitions,
@@ -11146,6 +11149,42 @@ TEST(recording_start_failure_reports_error)
     test_recording_reset();
 }
 
+/* ffmpegexedrv_save() can stop the recording and still return 0.  The tool
+ * must not report an inactive recorder as recording, and must put back the
+ * driver resources it changed for the failed request. */
+TEST(recording_start_detects_driver_that_stopped_silently)
+{
+    cJSON *params, *response;
+    const char *format = NULL;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    test_resources_set_string("ZMBVFormat", "RAW");
+    test_resources_set("ZMBVVideoCodec", 0);
+    test_resources_set("ZMBVAudioCodec", 0);
+    test_recording_set_silent_failure(1);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_silent.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    ASSERT_TRUE(response_message_contains(response, "stopped before recording started"));
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "active")));
+    cJSON_Delete(response);
+
+    ASSERT_TRUE(resources_get_string("ZMBVFormat", &format) == 0);
+    ASSERT_STR_EQ(format, "RAW");
+
+    test_canvas_reset(0);
+    test_recording_reset();
+    test_resources_reset();
+}
+
 TEST(recording_stop_validates_output_and_reports_stats)
 {
     cJSON *params, *response, *measured;
@@ -11283,6 +11322,63 @@ TEST(recording_status_separates_measured_calculated_estimated)
     vsync_set_warp_mode(0);
     test_canvas_reset(0);
     test_recording_reset();
+}
+
+TEST(snapshot_load_is_refused_while_recording)
+{
+    cJSON *params, *response;
+    FILE *f;
+    const char *vsf = "/tmp/vice-test-config/mcp_snapshots/while_recording.vsf";
+    const char *path = "./vice_mcp_recording_snapshot.avi";
+
+    test_recording_reset();
+    test_resources_reset();
+    test_snapshot_reset();
+    test_canvas_reset(1);
+
+    params = recording_start_request("ZMBV", NULL, path, 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    cJSON_Delete(response);
+
+    mkdir("/tmp/vice-test-config", 0755);
+    mkdir("/tmp/vice-test-config/mcp_snapshots", 0755);
+    f = fopen(vsf, "w");
+    ASSERT_NOT_NULL(f);
+    fputs("dummy", f);
+    fclose(f);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "name", "while_recording");
+    response = mcp_tool_snapshot_load(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), -32004);
+    ASSERT_TRUE(response_message_contains(response, "recording is active"));
+    cJSON_Delete(response);
+    ASSERT_STR_EQ(test_snapshot_get_last_loaded(), "");
+
+    f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("RIFFdata", f);
+    fclose(f);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    cJSON_Delete(response);
+
+    params = cJSON_CreateObject();
+    cJSON_AddStringToObject(params, "name", "while_recording");
+    response = mcp_tool_snapshot_load(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    cJSON_Delete(response);
+    ASSERT_TRUE(strstr(test_snapshot_get_last_loaded(), "while_recording.vsf") != NULL);
+
+    remove(vsf);
+    remove(path);
+    test_canvas_reset(0);
+    test_recording_reset();
+    test_snapshot_reset();
 }
 
 int main(void)
@@ -11756,8 +11852,10 @@ int main(void)
     RUN_TEST(recording_start_rejects_invalid_requests);
     RUN_TEST(recording_start_and_duplicate_start_refused);
     RUN_TEST(recording_start_failure_reports_error);
+    RUN_TEST(recording_start_detects_driver_that_stopped_silently);
     RUN_TEST(recording_stop_validates_output_and_reports_stats);
     RUN_TEST(recording_status_separates_measured_calculated_estimated);
+    RUN_TEST(snapshot_load_is_refused_while_recording);
 
     printf("\n=== Test Results ===\n");
     printf("Tests run:    %d\n", tests_run);
