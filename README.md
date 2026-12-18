@@ -953,10 +953,18 @@ sees those pixels or samples.
 and sound is not written to the recording in warp mode. The tools make this
 explicit: `frames_skipped_warp` is measured, `incomplete_due_to_warp` is
 reported by `vice.recording.stop`, and the event log records `warp_enter`,
-`warp_exit` and `warp_active_at_start`. Autostart enables warp by default
-(`AutostartWarp=1`), so call `vice.recording.status` after an autostart, or
-disable warp for the session (`+autostart-warp` / `AutostartWarp=0`), when a
-complete master is needed.
+`warp_exit` and `warp_active_at_start`.
+
+Autostart enables warp by default (`AutostartWarp=1`). While a native
+recording is active, autostart suppresses that warp request and records an
+`autostart_warp_suppressed` event, so the loading process is recorded without
+skipped frames. If warp was already active when autostart ran, the event log
+records `autostart_warp_already_active` and the skipped frames remain
+measured. When warp was already on, autostart leaves it on and does not turn it off on
+completion. A suppressed request also leaves warp off on completion. Enabling
+warp manually while recording still skips frames; use
+`vice.recording.status` to check `frames_skipped_warp` before trusting a
+master.
 
 #### `vice.recording.capabilities`
 Enumerate the native recording drivers, containers, codecs, current driver
@@ -1035,8 +1043,9 @@ how they were obtained:
 * `events`: up to the latest 128 structured events (`recording_start`,
   `recording_stop`, `warp_active_at_start`, `warp_enter`, `warp_exit`,
   `sound_sync_warning`, `machine_reset_soft`, `machine_reset_hard`,
-  `snapshot_reopen_blocked`), each with `host_elapsed_s`, `emulated_frames`
-  and `emulated_cycles`.
+  `snapshot_reopen_blocked`, `autostart_warp_suppressed`,
+  `autostart_warp_already_active`), each with `host_elapsed_s`,
+  `emulated_frames` and `emulated_cycles`.
 
 Loading a snapshot while a recording is active is refused (`vice.snapshot.load`
 returns an error and `snapshot_open()` fails), because the SID sound reset

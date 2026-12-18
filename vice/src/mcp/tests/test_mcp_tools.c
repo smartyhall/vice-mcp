@@ -20,6 +20,7 @@
 #include <time.h>
 
 #include "cJSON.h"
+#include "autostart.h"
 
 /* Forward declarations - avoid full VICE header dependencies */
 #define MCP_ERROR_PARSE_ERROR      -32700
@@ -11381,6 +11382,32 @@ TEST(snapshot_load_is_refused_while_recording)
     test_snapshot_reset();
 }
 
+/* AutostartWarp policy: activation, suppression while recording, and
+ * preservation of warp that was already enabled. */
+TEST(autostart_warp_policy_without_recorder)
+{
+    ASSERT_INT_EQ(autostart_warp_action(1, 0, 0), AUTOSTART_WARP_ACTION_ENABLE);
+    ASSERT_TRUE(autostart_warp_should_release(1, 0, 0));
+
+    ASSERT_INT_EQ(autostart_warp_action(1, 0, 1), AUTOSTART_WARP_ACTION_NONE);
+    ASSERT_TRUE(!autostart_warp_should_release(1, 1, 0));
+
+    ASSERT_INT_EQ(autostart_warp_action(0, 0, 0), AUTOSTART_WARP_ACTION_NONE);
+    ASSERT_TRUE(!autostart_warp_should_release(0, 0, 0));
+}
+
+TEST(autostart_warp_policy_while_recording)
+{
+    ASSERT_INT_EQ(autostart_warp_action(1, 1, 0), AUTOSTART_WARP_ACTION_SUPPRESS);
+    ASSERT_TRUE(!autostart_warp_should_release(1, 0, 1));
+
+    ASSERT_INT_EQ(autostart_warp_action(1, 1, 1), AUTOSTART_WARP_ACTION_ALREADY_ACTIVE);
+    ASSERT_TRUE(!autostart_warp_should_release(1, 1, 0));
+
+    ASSERT_INT_EQ(autostart_warp_action(0, 1, 0), AUTOSTART_WARP_ACTION_NONE);
+    ASSERT_TRUE(!autostart_warp_should_release(0, 0, 0));
+}
+
 int main(void)
 {
     printf("=== MCP Tools Test Suite ===\n\n");
@@ -11856,6 +11883,8 @@ int main(void)
     RUN_TEST(recording_stop_validates_output_and_reports_stats);
     RUN_TEST(recording_status_separates_measured_calculated_estimated);
     RUN_TEST(snapshot_load_is_refused_while_recording);
+    RUN_TEST(autostart_warp_policy_without_recorder);
+    RUN_TEST(autostart_warp_policy_while_recording);
 
     printf("\n=== Test Results ===\n");
     printf("Tests run:    %d\n", tests_run);
