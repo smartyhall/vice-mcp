@@ -65,6 +65,7 @@
 #endif
 #include "network.h"
 #include "resources.h"
+#include "screenshot.h"
 #include "sound.h"
 #include "types.h"
 #include "videoarch.h"
@@ -650,7 +651,11 @@ void vsync_do_end_of_line(void)
                     mainlock_yield();
                 }
 
-                log_warning(LOG_DEFAULT, "Sync is %.3f ms behind", (double)TICK_TO_MICRO((tick_t)0 - ticks_until_target) / 1000);
+                {
+                    double behind_ms = (double)TICK_TO_MICRO((tick_t)0 - ticks_until_target) / 1000.0;
+                    log_warning(LOG_DEFAULT, "Sync is %.3f ms behind", behind_ms);
+                    screenshot_recording_note_sync_warning(behind_ms);
+                }
                 sync_reset = true;
             } else {
                 /* We are running slow - make sure we still yield to the UI thread if it's waiting */

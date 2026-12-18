@@ -38,11 +38,13 @@
 #include <sys/time.h>
 #endif
 
+#include "archdep.h"
 #include "cmdline.h"
 #include "gfxoutput.h"
 #include "lib.h"
 #include "log.h"
 #include "machine.h"
+#include "maincpu.h"
 #include "palette.h"
 #include "resources.h"
 #include "screenshot.h"
@@ -71,6 +73,150 @@ static struct video_canvas_s *reopen_recording_canvas;
 static char *reopen_filename;
 static char *autosave_screenshot_format;
 
+/* Recording diagnostics, read by the MCP recording tools. All of these are
+ * touched on the emulator thread: the drivers record from screenshot_record()
+ * (end of frame) and MCP tool calls also run on the emulator thread. */
+static screenshot_recording_stats_t recording_stats;
+static screenshot_recording_event_t recording_events[SCREENSHOT_RECORDING_MAX_EVENTS];
+static int recording_event_count;
+static tick_t recording_start_tick;
+static int recording_session_valid;
+static int recording_last_warp_state;
+static int recording_warp_known;
+/* Cumulative cycles before the current clock epoch: maincpu_clk restarts near
+ * 0 on a reset, so complete each epoch at the reset and count elapsed time
+ * from the epoch start instead of subtracting clocks from different epochs. */
+static uint64_t recording_elapsed_cycles;
+static uint64_t recording_epoch_start_clock;
+static uint64_t recording_reset_clock;
+static int recording_reset_clock_valid;
+
+static uint64_t screenshot_recording_elapsed_cycles(void)
+{
+    uint64_t now;
+
+    if (!recording_session_valid) {
+        return 0;
+    }
+    now = (uint64_t)maincpu_clk;
+    if (now >= recording_epoch_start_clock) {
+        return recording_elapsed_cycles + (now - recording_epoch_start_clock);
+    }
+    return recording_elapsed_cycles;
+}
+
+static uint64_t screenshot_recording_clock_now(void)
+{
+    return recording_stats.emulated_cycles_start + screenshot_recording_elapsed_cycles();
+}
+
+static double screenshot_recording_host_elapsed(void)
+{
+    if (!recording_session_valid) {
+        return 0.0;
+    }
+    return (double)tick_now_delta(recording_start_tick) / (double)tick_per_second();
+}
+
+void screenshot_recording_note_event(const char *name, const char *detail)
+{
+    screenshot_recording_event_t *event;
+
+    if (!recording_session_valid || name == NULL) {
+        return;
+    }
+    if (recording_event_count >= SCREENSHOT_RECORDING_MAX_EVENTS) {
+        memmove(&recording_events[0], &recording_events[1],
+                (SCREENSHOT_RECORDING_MAX_EVENTS - 1) * sizeof(recording_events[0]));
+        recording_event_count = SCREENSHOT_RECORDING_MAX_EVENTS - 1;
+    }
+    event = &recording_events[recording_event_count++];
+    memset(event, 0, sizeof(*event));
+    snprintf(event->name, sizeof(event->name), "%s", name);
+    if (detail != NULL) {
+        snprintf(event->detail, sizeof(event->detail), "%s", detail);
+    }
+    event->host_elapsed_s = screenshot_recording_host_elapsed();
+    event->emulated_frames = recording_stats.frames_submitted;
+    event->emulated_cycles = screenshot_recording_clock_now();
+}
+
+void screenshot_recording_note_reset(const char *event_name)
+{
+    if (!recording_session_valid) {
+        return;
+    }
+    /* Timestamp the reset with the cycle counter before it restarts.  The
+     * clock epoch is closed in screenshot_recording_clock_reset() when the
+     * CPU actually resets, so repeated reset requests do not double count. */
+    screenshot_recording_note_event(event_name, NULL);
+    recording_reset_clock = (uint64_t)maincpu_clk;
+    recording_reset_clock_valid = 1;
+}
+
+void screenshot_recording_clock_reset(void)
+{
+    uint64_t old_clock;
+
+    if (!recording_session_valid) {
+        return;
+    }
+    if (recording_reset_clock_valid) {
+        old_clock = recording_reset_clock;
+    } else {
+        old_clock = (uint64_t)maincpu_clk;
+    }
+    if (old_clock > recording_epoch_start_clock) {
+        recording_elapsed_cycles += old_clock - recording_epoch_start_clock;
+    }
+    recording_epoch_start_clock = (uint64_t)maincpu_clk;
+    recording_reset_clock_valid = 0;
+    recording_reset_clock = 0;
+}
+
+void screenshot_recording_note_sync_warning(double behind_ms)
+{
+    char detail[64];
+
+    if (recording_driver == NULL) {
+        return;
+    }
+    recording_stats.sync_warnings++;
+    if (behind_ms > recording_stats.max_sync_behind_ms) {
+        recording_stats.max_sync_behind_ms = behind_ms;
+    }
+    snprintf(detail, sizeof(detail), "%.3f ms behind", behind_ms);
+    screenshot_recording_note_event("sound_sync_warning", detail);
+}
+
+void screenshot_recording_get_stats(screenshot_recording_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    *stats = recording_stats;
+    stats->active = (recording_driver != NULL);
+    stats->warp_mode = vsync_get_warp_mode() ? 1 : 0;
+    if (stats->active) {
+        stats->host_elapsed_s = screenshot_recording_host_elapsed();
+        stats->emulated_cycles_now = screenshot_recording_clock_now();
+    }
+}
+
+int screenshot_recording_event_count(void)
+{
+    return recording_event_count;
+}
+
+int screenshot_recording_event_get(int index, screenshot_recording_event_t *event)
+{
+    if (event == NULL || index < 0 || index >= recording_event_count) {
+        return -1;
+    }
+    *event = recording_events[index];
+    return 0;
+}
+
 
 /** \brief  Initialize module
  *
@@ -93,9 +239,16 @@ int screenshot_init(void)
  */
 void screenshot_shutdown(void)
 {
+    if (recording_driver != NULL) {
+        log_message(screenshot_log, "Finalizing active recording at shutdown.");
+        screenshot_stop_recording();
+    }
     lib_free(reopen_recording_drivername);
     lib_free(reopen_filename);
     lib_free(autosave_screenshot_format);
+    reopen_recording_drivername = NULL;
+    reopen_filename = NULL;
+    autosave_screenshot_format = NULL;
 }
 
 
@@ -188,10 +341,14 @@ static int screenshot_save_core(screenshot_t *screenshot, gfxoutputdrv_t *drv,
             /* skip recording when warpmode is active, this doesn't really work -
                and unless we significantly change what warpmode does can not work */
             if ((recording_driver->record)(screenshot) < 0) {
+                recording_stats.frames_failed++;
                 log_error(screenshot_log, "Recording failed...");
                 lib_free(screenshot->color_map);
                 return -1;
             }
+            recording_stats.frames_recorded++;
+        } else {
+            recording_stats.frames_skipped_warp++;
         }
     }
 
@@ -206,6 +363,7 @@ int screenshot_save(const char *drvname, const char *filename,
 {
     screenshot_t screenshot;
     gfxoutputdrv_t *drv;
+    const char *saved_filename = filename;
     int result;
 
     DBG(("screenshot_save(%s, %s, ...)", drvname, filename));
@@ -214,6 +372,10 @@ int screenshot_save(const char *drvname, const char *filename,
         return -1;
     }
 
+    if (drv->record != NULL && recording_driver != NULL) {
+        log_error(screenshot_log, "Recording already active (%s).", recording_stats.driver);
+        return -1;
+    }
     if (recording_driver == drv) {
         ui_error("Sorry. Multiple recording is not supported.");
         return -1;
@@ -225,19 +387,67 @@ int screenshot_save(const char *drvname, const char *filename,
     }
 
     if (drv->record != NULL) {
+        char *new_reopen_drivername;
+        char *new_reopen_filename;
+
+        /* Duplicate the incoming names before freeing the saved copies: when
+         * screenshot_try_reopen() calls us, drvname and filename are the saved
+         * copies themselves. */
+        new_reopen_drivername = lib_strdup(drvname);
+        new_reopen_filename = lib_strdup(filename);
+        if (new_reopen_drivername == NULL || new_reopen_filename == NULL) {
+            lib_free(new_reopen_drivername);
+            lib_free(new_reopen_filename);
+            log_error(screenshot_log, "Out of memory while starting recording.");
+            return -1;
+        }
+
+        memset(&recording_stats, 0, sizeof(recording_stats));
+        recording_event_count = 0;
+        recording_session_valid = 1;
+        recording_start_tick = tick_now();
+        recording_elapsed_cycles = 0;
+        recording_epoch_start_clock = (uint64_t)maincpu_clk;
+        recording_reset_clock = 0;
+        recording_reset_clock_valid = 0;
+        recording_stats.started_unix_s = (int64_t)time(NULL);
+        recording_stats.emulated_cycles_start = recording_epoch_start_clock;
+        recording_stats.emulated_cycles_now = recording_stats.emulated_cycles_start;
+        recording_stats.warp_mode_at_start = vsync_get_warp_mode() ? 1 : 0;
+        recording_last_warp_state = recording_stats.warp_mode_at_start;
+        recording_warp_known = 1;
+        snprintf(recording_stats.driver, sizeof(recording_stats.driver), "%s", drv->name);
+        snprintf(recording_stats.filename, sizeof(recording_stats.filename), "%s", new_reopen_filename);
+        saved_filename = new_reopen_filename;
+
         recording_driver = drv;
         recording_canvas = canvas;
 
-        reopen_recording_drivername = lib_strdup(drvname);
+        lib_free(reopen_recording_drivername);
+        lib_free(reopen_filename);
+        reopen_recording_drivername = new_reopen_drivername;
         reopen_recording_canvas = canvas;
-        reopen_filename = lib_strdup(filename);
+        reopen_filename = new_reopen_filename;
     }
 
-    result = screenshot_save_core(&screenshot, drv, filename);
+    result = screenshot_save_core(&screenshot, drv, saved_filename);
     DBG(("screenshot_save_core result:%d", result));
     if (result < 0) {
         recording_driver = NULL;
         recording_canvas = NULL;
+        if (drv->record != NULL) {
+            recording_stats.active = 0;
+            recording_session_valid = 0;
+            recording_event_count = 0;
+        }
+    } else if (drv->record != NULL) {
+        char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
+        snprintf(detail, sizeof(detail), "driver=%s path=%s", drv->name, saved_filename);
+        screenshot_recording_note_event("recording_start", detail);
+        if (recording_stats.warp_mode_at_start) {
+            screenshot_recording_note_event("warp_active_at_start",
+                "warp mode is on; movie frames are skipped while warp is active");
+        }
     }
 
     return result;
@@ -270,6 +480,19 @@ int screenshot_record(void)
         return 0;
     }
 
+    recording_stats.frames_submitted++;
+    recording_stats.emulated_cycles_now = screenshot_recording_clock_now();
+    recording_stats.last_video_cycle = recording_stats.emulated_cycles_now;
+    {
+        int warp_now = vsync_get_warp_mode() ? 1 : 0;
+        if (recording_warp_known && warp_now != recording_last_warp_state) {
+            recording_stats.warp_transitions++;
+            screenshot_recording_note_event(warp_now ? "warp_enter" : "warp_exit",
+                warp_now ? "movie frames are skipped while warp is active" : NULL);
+            recording_last_warp_state = warp_now;
+        }
+    }
+
     /* DBG(("screenshot_record")); */
 
     /* Retrive framebuffer and screen geometry.  */
@@ -297,12 +520,32 @@ int screenshot_record(void)
 
 void screenshot_stop_recording(void)
 {
-    if (recording_driver != NULL && recording_driver->close != NULL) {
-        recording_driver->close(NULL);
+    gfxoutputdrv_t *drv = recording_driver;
+
+    if (drv == NULL) {
+        return;
     }
 
+    recording_stats.emulated_cycles_now = screenshot_recording_clock_now();
+    recording_stats.host_elapsed_s = screenshot_recording_host_elapsed();
+    {
+        char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
+        snprintf(detail, sizeof(detail), "recorded=%llu skipped_warp=%llu failed=%llu",
+                 (unsigned long long)recording_stats.frames_recorded,
+                 (unsigned long long)recording_stats.frames_skipped_warp,
+                 (unsigned long long)recording_stats.frames_failed);
+        screenshot_recording_note_event("recording_stop", detail);
+    }
+
+    /* Clear the state before closing so a driver close that re-enters
+     * screenshot_stop_recording() returns immediately. */
     recording_driver = NULL;
     recording_canvas = NULL;
+    recording_stats.active = 0;
+    recording_session_valid = 0;
+    if (drv->close != NULL) {
+        drv->close(NULL);
+    }
 }
 
 int screenshot_is_recording(void)
@@ -312,7 +555,17 @@ int screenshot_is_recording(void)
 
 void screenshot_prepare_reopen(void)
 {
-    reopen = (screenshot_is_recording() ? 1 : 0);
+    /* Reopening the driver would open the existing master with truncation.
+     * A SID snapshot load closes sound first, which finalizes the recording,
+     * so block the reopen and keep the recorded material instead of replacing
+     * it with a new, empty file. */
+    reopen = 0;
+    if (screenshot_is_recording()) {
+        log_warning(screenshot_log,
+                    "A recording is active; not reopening its output file after a sound reset.");
+        screenshot_recording_note_event("snapshot_reopen_blocked",
+            "recording output was not reopened; the existing master is preserved");
+    }
 }
 
 void screenshot_try_reopen(void)

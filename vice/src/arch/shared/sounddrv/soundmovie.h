@@ -41,7 +41,21 @@ typedef struct soundmovie_funcs_t {
     void (*close)(void);
 } soundmovie_funcs_t;
 
+typedef struct soundmovie_stats_s {
+    int active;
+    int sample_rate;
+    int channels;
+    uint64_t samples_submitted;  /* per-channel sample frames passed to write() */
+    uint64_t samples_encoded;    /* per-channel sample frames handed to encode() */
+    uint64_t encode_calls;
+    int buffer_used;             /* interleaved int16 values pending */
+    int buffer_size;             /* interleaved int16 capacity */
+    uint64_t last_write_cycle;
+    uint64_t last_encode_cycle;
+} soundmovie_stats_t;
+
 int soundmovie_start(soundmovie_funcs_t *funcs);
 int soundmovie_stop(void);
+void soundmovie_get_stats(soundmovie_stats_t *stats);
 
 #endif

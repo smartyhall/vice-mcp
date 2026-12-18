@@ -27,6 +27,7 @@
 #include "mcp_tools_internal.h"
 
 #include "machine.h"
+#include "screenshot.h"
 
 #include "archdep_dir.h"
 #include "archdep_rename.h"
@@ -287,6 +288,13 @@ cJSON* mcp_tool_snapshot_load(cJSON *params)
         lib_free(vsf_path);
         return mcp_error(MCP_ERROR_INVALID_PARAMS,
             "Snapshot not found. Use vice.snapshot.list to see available snapshots.");
+    }
+
+    if (screenshot_is_recording()) {
+        lib_free(vsf_path);
+        return mcp_error(MCP_ERROR_SNAPSHOT_FAILED,
+            "Cannot load a snapshot while a recording is active. "
+            "Stop the recording first; the active master was not changed.");
     }
 
     log_message(mcp_tools_log, "Loading snapshot: %s", vsf_path);

@@ -140,6 +140,50 @@ int screenshot_save(const char *drvname, const char *filename, struct video_canv
 int screenshot_record(void);
 void screenshot_stop_recording(void);
 int screenshot_is_recording(void);
+
+/* Recording diagnostics -------------------------------------------------- */
+
+#define SCREENSHOT_RECORDING_DRIVER_NAME_LEN 32
+#define SCREENSHOT_RECORDING_PATH_LEN       1024
+#define SCREENSHOT_RECORDING_EVENT_NAME_LEN 40
+#define SCREENSHOT_RECORDING_EVENT_DETAIL_LEN 160
+#define SCREENSHOT_RECORDING_MAX_EVENTS     128
+
+typedef struct screenshot_recording_stats_s {
+    int active;
+    int warp_mode;
+    int warp_mode_at_start;
+    char driver[SCREENSHOT_RECORDING_DRIVER_NAME_LEN];
+    char filename[SCREENSHOT_RECORDING_PATH_LEN];
+    uint64_t frames_submitted;      /* measured: calls to screenshot_record() */
+    uint64_t frames_recorded;       /* measured: driver record() returned success */
+    uint64_t frames_skipped_warp;   /* measured: movie recording skipped in warp */
+    uint64_t frames_failed;         /* measured: driver record() returned an error */
+    uint64_t emulated_cycles_start;
+    uint64_t emulated_cycles_now;
+    uint64_t last_video_cycle;
+    uint64_t warp_transitions;
+    uint64_t sync_warnings;
+    double max_sync_behind_ms;
+    double host_elapsed_s;
+    int64_t started_unix_s;
+} screenshot_recording_stats_t;
+
+typedef struct screenshot_recording_event_s {
+    char name[SCREENSHOT_RECORDING_EVENT_NAME_LEN];
+    char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
+    double host_elapsed_s;
+    uint64_t emulated_frames;
+    uint64_t emulated_cycles;
+} screenshot_recording_event_t;
+
+void screenshot_recording_get_stats(screenshot_recording_stats_t *stats);
+int screenshot_recording_event_count(void);
+int screenshot_recording_event_get(int index, screenshot_recording_event_t *event);
+void screenshot_recording_note_event(const char *name, const char *detail);
+void screenshot_recording_note_reset(const char *event_name);
+void screenshot_recording_clock_reset(void);
+void screenshot_recording_note_sync_warning(double behind_ms);
 void screenshot_prepare_reopen(void);
 void screenshot_try_reopen(void);
 const char *screenshot_get_fext_for_format(const char *format);

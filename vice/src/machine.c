@@ -196,6 +196,8 @@ static void machine_trigger_reset_internal(const unsigned int mode)
 {
     DBG(("machine_trigger_reset_internal (%s)", mode == MACHINE_RESET_MODE_POWER_CYCLE ? "power cycle":"reset"));
 
+    screenshot_recording_note_reset(mode == MACHINE_RESET_MODE_POWER_CYCLE ? "machine_reset_hard" : "machine_reset_soft");
+
     is_jammed = false;
 
     if (jam_reason) {
@@ -248,6 +250,9 @@ extern log_t maincpu_log;   /* FIXME: where should this live? */
 void machine_reset(void)
 {
     log_message(maincpu_log, "RESET.");
+
+    /* maincpu_clk has just restarted near 0; close the recording cycle epoch. */
+    screenshot_recording_clock_reset();
 
     is_jammed = false;
 

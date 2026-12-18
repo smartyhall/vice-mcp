@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdarg.h>
+#include <sys/stat.h>
 #include <stdint.h>
 #include <time.h>
 #include <string.h>
@@ -696,12 +697,368 @@ int test_canvas_last_requested(void)
     return test_canvas_requested;
 }
 
+/* Native recording test support ------------------------------------------ */
+
+void screenshot_stop_recording(void);
+
+#define TEST_SCREENSHOT_RECORDING_DRIVER_NAME_LEN 32
+#define TEST_SCREENSHOT_RECORDING_PATH_LEN       1024
+#define TEST_SCREENSHOT_RECORDING_EVENT_NAME_LEN 40
+#define TEST_SCREENSHOT_RECORDING_EVENT_DETAIL_LEN 160
+#define TEST_SCREENSHOT_RECORDING_MAX_EVENTS     128
+
+typedef struct test_screenshot_recording_stats_s {
+    int active;
+    int warp_mode;
+    int warp_mode_at_start;
+    char driver[TEST_SCREENSHOT_RECORDING_DRIVER_NAME_LEN];
+    char filename[TEST_SCREENSHOT_RECORDING_PATH_LEN];
+    uint64_t frames_submitted;
+    uint64_t frames_recorded;
+    uint64_t frames_skipped_warp;
+    uint64_t frames_failed;
+    uint64_t emulated_cycles_start;
+    uint64_t emulated_cycles_now;
+    uint64_t last_video_cycle;
+    uint64_t warp_transitions;
+    uint64_t sync_warnings;
+    double max_sync_behind_ms;
+    double host_elapsed_s;
+    int64_t started_unix_s;
+} test_screenshot_recording_stats_t;
+
+typedef struct test_screenshot_recording_event_s {
+    char name[TEST_SCREENSHOT_RECORDING_EVENT_NAME_LEN];
+    char detail[TEST_SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
+    double host_elapsed_s;
+    uint64_t emulated_frames;
+    uint64_t emulated_cycles;
+} test_screenshot_recording_event_t;
+
+typedef struct test_soundmovie_stats_s {
+    int active;
+    int sample_rate;
+    int channels;
+    uint64_t samples_submitted;
+    uint64_t samples_encoded;
+    uint64_t encode_calls;
+    int buffer_used;
+    int buffer_size;
+    uint64_t last_write_cycle;
+    uint64_t last_encode_cycle;
+} test_soundmovie_stats_t;
+
+typedef struct test_gfxoutput_codec_s {
+    int id;
+    const char *name;
+} test_gfxoutput_codec_t;
+
+typedef struct test_gfxoutput_format_s {
+    char *name;
+    test_gfxoutput_codec_t *audio_codecs;
+    test_gfxoutput_codec_t *video_codecs;
+    unsigned int flags;
+} test_gfxoutput_format_t;
+
+struct screenshot_s;
+
+typedef struct test_gfxoutput_driver_s {
+    const int type;
+    const char *name;
+    const char *displayname;
+    const char *default_extension;
+    test_gfxoutput_format_t *formatlist;
+    int (*open)(struct screenshot_s *, const char *);
+    int (*close)(struct screenshot_s *);
+    int (*write)(struct screenshot_s *);
+    int (*save)(struct screenshot_s *, const char *);
+    int (*save_native)(struct screenshot_s *, const char *);
+    int (*record)(struct screenshot_s *);
+} test_gfxoutput_driver_t;
+
+static test_gfxoutput_codec_t test_zmbv_video_codecs[] = {
+    { 0, "ZMBV" },
+    { -1, NULL }
+};
+static test_gfxoutput_codec_t test_zmbv_audio_codecs[] = {
+    { 0, "PCM" },
+    { -1, NULL }
+};
+static test_gfxoutput_format_t test_zmbv_formats[] = {
+    { "AVI", test_zmbv_audio_codecs, test_zmbv_video_codecs, 3 },
+    { "RAW", test_zmbv_audio_codecs, test_zmbv_video_codecs, 3 },
+    { NULL, NULL, NULL, 0 }
+};
+
+static test_gfxoutput_codec_t test_ffmpeg_video_codecs[] = {
+    { 0, "libx264" },
+    { -1, NULL }
+};
+static test_gfxoutput_codec_t test_ffmpeg_audio_codecs[] = {
+    { 0, "aac" },
+    { -1, NULL }
+};
+static test_gfxoutput_format_t test_ffmpeg_formats[] = {
+    { "mp4", test_ffmpeg_audio_codecs, test_ffmpeg_video_codecs, 3 },
+    { NULL, NULL, NULL, 0 }
+};
+
+static int test_record_stub(struct screenshot_s *s) {
+    (void)s;
+    return 0;
+}
+
+static test_gfxoutput_driver_t test_zmbv_driver = {
+    2, "ZMBV", "ZMBV", "avi", test_zmbv_formats,
+    NULL, NULL, NULL, NULL, NULL, test_record_stub
+};
+static test_gfxoutput_driver_t test_ffmpeg_driver = {
+    2, "FFMPEG", "FFMPEG", "mp4", test_ffmpeg_formats,
+    NULL, NULL, NULL, NULL, NULL, test_record_stub
+};
+static test_gfxoutput_driver_t *test_gfxoutput_drivers[] = {
+    &test_zmbv_driver, &test_ffmpeg_driver, NULL
+};
+static int test_gfxoutput_iter_index = -1;
+
+test_gfxoutput_driver_t *gfxoutput_drivers_iter_init(void)
+{
+    test_gfxoutput_iter_index = 0;
+    return test_gfxoutput_drivers[0];
+}
+
+test_gfxoutput_driver_t *gfxoutput_drivers_iter_next(void)
+{
+    if (test_gfxoutput_iter_index < 0) {
+        return NULL;
+    }
+    test_gfxoutput_iter_index++;
+    return test_gfxoutput_drivers[test_gfxoutput_iter_index];
+}
+
+static int test_recording_active = 0;
+static int test_recording_fail_save = 0;
+static int test_recording_fail_silent = 0;
+static test_screenshot_recording_stats_t test_recording_stats;
+static test_screenshot_recording_event_t test_recording_events[TEST_SCREENSHOT_RECORDING_MAX_EVENTS];
+static int test_recording_event_count = 0;
+static test_soundmovie_stats_t test_soundmovie_stats;
+
+void test_recording_reset(void)
+{
+    test_recording_active = 0;
+    test_recording_fail_save = 0;
+    test_recording_fail_silent = 0;
+    memset(&test_recording_stats, 0, sizeof(test_recording_stats));
+    memset(test_recording_events, 0, sizeof(test_recording_events));
+    test_recording_event_count = 0;
+    memset(&test_soundmovie_stats, 0, sizeof(test_soundmovie_stats));
+}
+
+void test_recording_set_save_failure(int fail)
+{
+    test_recording_fail_save = fail ? 1 : 0;
+    test_recording_fail_silent = 0;
+}
+
+void test_recording_set_silent_failure(int fail)
+{
+    test_recording_fail_silent = fail ? 1 : 0;
+    test_recording_fail_save = 0;
+}
+
+void test_recording_set_counters(uint64_t submitted, uint64_t recorded,
+                                 uint64_t skipped_warp, uint64_t failed,
+                                 double host_elapsed_s, uint64_t warp_transitions,
+                                 uint64_t sync_warnings, double max_sync_behind_ms)
+{
+    test_recording_stats.frames_submitted = submitted;
+    test_recording_stats.frames_recorded = recorded;
+    test_recording_stats.frames_skipped_warp = skipped_warp;
+    test_recording_stats.frames_failed = failed;
+    test_recording_stats.host_elapsed_s = host_elapsed_s;
+    test_recording_stats.warp_transitions = warp_transitions;
+    test_recording_stats.sync_warnings = sync_warnings;
+    test_recording_stats.max_sync_behind_ms = max_sync_behind_ms;
+}
+
+void test_recording_set_cycles(uint64_t start_cycle, uint64_t now_cycle)
+{
+    test_recording_stats.emulated_cycles_start = start_cycle;
+    test_recording_stats.emulated_cycles_now = now_cycle;
+}
+
+void test_recording_set_warp_at_start(int warp)
+{
+    test_recording_stats.warp_mode_at_start = warp ? 1 : 0;
+}
+
+void test_recording_add_event(const char *name, const char *detail,
+                              double host_elapsed_s, uint64_t frames, uint64_t cycles)
+{
+    test_screenshot_recording_event_t *event;
+    if (test_recording_event_count >= TEST_SCREENSHOT_RECORDING_MAX_EVENTS) {
+        return;
+    }
+    event = &test_recording_events[test_recording_event_count++];
+    memset(event, 0, sizeof(*event));
+    snprintf(event->name, sizeof(event->name), "%s", name ? name : "");
+    snprintf(event->detail, sizeof(event->detail), "%s", detail ? detail : "");
+    event->host_elapsed_s = host_elapsed_s;
+    event->emulated_frames = frames;
+    event->emulated_cycles = cycles;
+}
+
+void test_soundmovie_set_counters(int active, int sample_rate, int channels,
+                                  uint64_t submitted, uint64_t encoded,
+                                  uint64_t encode_calls, int buffer_used, int buffer_size)
+{
+    test_soundmovie_stats.active = active;
+    test_soundmovie_stats.sample_rate = sample_rate;
+    test_soundmovie_stats.channels = channels;
+    test_soundmovie_stats.samples_submitted = submitted;
+    test_soundmovie_stats.samples_encoded = encoded;
+    test_soundmovie_stats.encode_calls = encode_calls;
+    test_soundmovie_stats.buffer_used = buffer_used;
+    test_soundmovie_stats.buffer_size = buffer_size;
+}
+
 int screenshot_save(const char *drvname, const char *filename, void *canvas)
 {
-    (void)drvname;
-    (void)filename;
+    int is_recording_driver = (drvname != NULL &&
+        (strcasecmp(drvname, "ZMBV") == 0 || strcasecmp(drvname, "FFMPEG") == 0));
     (void)canvas;
+    if (!is_recording_driver) {
+        return 0;
+    }
+    if (test_recording_fail_save) {
+        return -1;
+    }
+    if (test_recording_fail_silent) {
+        /* Mimic ffmpegexedrv_save(): stop the recording but return 0. */
+        screenshot_stop_recording();
+        return 0;
+    }
+    test_recording_active = 1;
+    memset(&test_recording_stats, 0, sizeof(test_recording_stats));
+    test_recording_event_count = 0;
+    snprintf(test_recording_stats.driver, sizeof(test_recording_stats.driver), "%s", drvname);
+    snprintf(test_recording_stats.filename, sizeof(test_recording_stats.filename), "%s",
+             filename ? filename : "");
+    test_recording_stats.active = 1;
+    test_recording_stats.warp_mode_at_start = stub_warp_mode ? 1 : 0;
+    test_recording_stats.started_unix_s = (int64_t)time(NULL);
     return 0;
+}
+
+void screenshot_stop_recording(void)
+{
+    test_recording_active = 0;
+    test_recording_stats.active = 0;
+}
+
+int screenshot_is_recording(void)
+{
+    return test_recording_active;
+}
+
+void screenshot_recording_get_stats(test_screenshot_recording_stats_t *stats)
+{
+    if (stats == NULL) {
+        return;
+    }
+    *stats = test_recording_stats;
+    stats->active = test_recording_active;
+    stats->warp_mode = stub_warp_mode ? 1 : 0;
+}
+
+int screenshot_recording_event_count(void)
+{
+    return test_recording_event_count;
+}
+
+int screenshot_recording_event_get(int index, test_screenshot_recording_event_t *event)
+{
+    if (event == NULL || index < 0 || index >= test_recording_event_count) {
+        return -1;
+    }
+    *event = test_recording_events[index];
+    return 0;
+}
+
+void soundmovie_get_stats(test_soundmovie_stats_t *stats)
+{
+    if (stats != NULL) {
+        *stats = test_soundmovie_stats;
+    }
+}
+
+/* machine timing and path helpers needed by the recording tools */
+const char machine_name[] = "C64";
+
+long machine_get_cycles_per_second(void)
+{
+    return 985248;
+}
+
+long machine_get_cycles_per_frame(void)
+{
+    return 19656;
+}
+
+int archdep_stat(const char *filename, size_t *len, unsigned int *isdir)
+{
+    struct stat st;
+    if (filename == NULL || stat(filename, &st) != 0) {
+        return -1;
+    }
+    if (len != NULL) {
+        *len = (size_t)st.st_size;
+    }
+    if (isdir != NULL) {
+        *isdir = S_ISDIR(st.st_mode) ? 1u : 0u;
+    }
+    return 0;
+}
+
+#define MAX_TEST_STR_RESOURCES 16
+static struct { char name[64]; char value[128]; } test_str_resources[MAX_TEST_STR_RESOURCES];
+static int test_str_resource_count = 0;
+
+int resources_get_string(const char *name, const char **value_return)
+{
+    int i;
+    if (value_return != NULL) {
+        *value_return = NULL;
+    }
+    for (i = 0; i < test_str_resource_count; i++) {
+        if (strcmp(test_str_resources[i].name, name) == 0) {
+            if (value_return != NULL) {
+                *value_return = test_str_resources[i].value;
+            }
+            return 0;
+        }
+    }
+    return -1;
+}
+
+void test_resources_set_string(const char *name, const char *value)
+{
+    int i;
+    for (i = 0; i < test_str_resource_count; i++) {
+        if (strcmp(test_str_resources[i].name, name) == 0) {
+            snprintf(test_str_resources[i].value,
+                     sizeof(test_str_resources[i].value), "%s", value ? value : "");
+            return;
+        }
+    }
+    if (test_str_resource_count < MAX_TEST_STR_RESOURCES) {
+        snprintf(test_str_resources[test_str_resource_count].name,
+                 sizeof(test_str_resources[test_str_resource_count].name), "%s", name);
+        snprintf(test_str_resources[test_str_resource_count].value,
+                 sizeof(test_str_resources[test_str_resource_count].value), "%s", value ? value : "");
+        test_str_resource_count++;
+    }
 }
 
 /* =============================================================================
@@ -1796,6 +2153,7 @@ int resources_query_type(const char *name) {
 
 void test_resources_reset(void) {
     test_resource_count = 0;
+    test_str_resource_count = 0;
     stub_warp_mode = 0;
     test_reject_name[0] = '\0';
 }
@@ -1831,8 +2189,7 @@ int resources_register_string(void *resources) {
 }
 
 int resources_set_string(const char *name, const char *value) {
-    (void)name;
-    (void)value;
+    test_resources_set_string(name, value);
     return 0;
 }
 

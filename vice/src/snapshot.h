@@ -64,6 +64,7 @@
 #define SNAPSHOT_MODULE_NOT_IMPLEMENTED          28
 #define SNAPSHOT_ATA_IMAGE_FILENAME_MISMATCH     29
 #define SNAPSHOT_VICII_MODEL_MISMATCH            30
+#define SNAPSHOT_RECORDING_ACTIVE_ERROR          31
 
 typedef struct snapshot_module_s snapshot_module_t;
 typedef struct snapshot_s snapshot_t;
