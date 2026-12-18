@@ -14,6 +14,7 @@ CPPFLAGS += -DHAVE_CONFIG_H \
 	-I$(TOP_SRCDIR)/src/arch/headless \
 	-I$(TOP_SRCDIR)/src/arch/gtk3 \
 	-I$(TOP_SRCDIR)/src/arch/shared \
+	-I$(TOP_SRCDIR)/src/arch/shared/sounddrv \
 	$(LIBMICROHTTPD_CFLAGS)
 CFLAGS ?= -Wall -Wextra -Werror=implicit-function-declaration
 LDLIBS += $(LIBMICROHTTPD_LIBS) -pthread
@@ -22,7 +23,7 @@ OBJS = test_mcp_tools.o vice_stubs.o
 
 .PHONY: all test clean
 
-all: test_mcp_tools test_screenshot_recording
+all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv
 
 $(LIBMCP):
 	@if [ -f "$(TOP_BUILDDIR)/src/mcp/Makefile" ]; then \
@@ -39,12 +40,24 @@ test_mcp_tools: $(OBJS) $(LIBMCP)
 test_screenshot_recording: test_screenshot_recording.o
 	$(CC) $(LDFLAGS) test_screenshot_recording.o $(LDLIBS) -o $@
 
+# FFmpeg executable-driver regressions compile ffmpegexedrv.c with their own
+# stubs and use the real coprocess helpers.
+test_ffmpegexedrv: test_ffmpegexedrv.o coproc.o
+	$(CC) $(LDFLAGS) test_ffmpegexedrv.o coproc.o $(LDLIBS) -o $@
+
+test_ffmpegexedrv.o: ../../gfxoutputdrv/ffmpegexedrv.c
+
+coproc.o: ../../arch/shared/coproc.c
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-test: test_mcp_tools test_screenshot_recording
+test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv
 	./test_mcp_tools
 	./test_screenshot_recording
+	./test_ffmpegexedrv
 
 clean:
-	rm -f $(OBJS) test_mcp_tools test_screenshot_recording.o test_screenshot_recording
+	rm -f $(OBJS) test_mcp_tools test_screenshot_recording.o test_screenshot_recording \
+		test_ffmpegexedrv.o coproc.o test_ffmpegexedrv

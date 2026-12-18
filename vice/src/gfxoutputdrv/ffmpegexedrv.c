@@ -59,6 +59,11 @@
 #include <stdlib.h>
 #include <inttypes.h>
 #include <math.h>
+#ifdef WINDOWS_COMPILE
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "archdep.h"
 #include "archdep_sleep.h"
@@ -272,6 +277,10 @@ static vice_network_socket_t *ffmpeg_video_listen_socket = NULL;
 static vice_network_socket_t *ffmpeg_audio_listen_socket = NULL;
 #endif
 static char *outfilename = NULL;
+/* Unique temporary output used while ffmpeg encodes; only moved over
+ * outfilename after the encoder finalized a non-empty file. */
+static char *tempfilename = NULL;
+static unsigned long tempfilename_sequence = 0;
 
 log_t ffmpeg_log = LOG_DEFAULT;
 
@@ -577,9 +586,20 @@ static int test_ffmpeg_executable(void)
     size_t n;
     static char output[0x40];
 #endif
+#ifdef WINDOWS_COMPILE
+    /* Redirect both streams to the null device: the probe only needs the exit
+       code, and an unread pipe could block a long ffmpeg banner. */
     static char command[0x40] = {
-        "ffmpeg -version 2>&1"   /* redirect stderr to stdout; exit code 0 when usable */
+        "ffmpeg -version >NUL 2>&1"
     };
+#else
+    /* Redirect the banner to /dev/null and print only a short marker on
+       success. The bounded output cannot fill the pipe, and the marker proves
+       the executable ran and exited successfully. */
+    static char command[0x40] = {
+        "ffmpeg -version >/dev/null 2>&1 && printf ok"
+    };
+#endif
     /* kill old process in case it is still running for whatever reason */
     if (test_pid != VICE_PID_INVALID) {
         kill_coproc(test_pid);
@@ -610,7 +630,7 @@ static int test_ffmpeg_executable(void)
         goto testend;
     }
 
-    if (test_stdout) {
+    if (test_stdout >= 0) {
 #ifdef WINDOWS_COMPILE
         int exit_code = -1;
         if (coproc_wait(test_pid, 5000, &exit_code) == 1) {
@@ -624,11 +644,11 @@ static int test_ffmpeg_executable(void)
 #else
         memset(output, 0, 0x40);
         n = read(test_stdout, output, 0x3f);
-        /*log_printf("test_ffmpeg_executable got: '%s'", output);*/
-        output[6] = 0;
-        if ((n >= 6) && !strcmp("ffmpeg", output)) {
+        if (n > 0) {
+            output[(n < 0x3f) ? n : 0x3f] = '\0';
+        }
+        if ((n >= 2) && !strcmp("ok", output)) {
             res = 0;
-            /*log_printf("test_ffmpeg_executable tested ok");*/
         }
 #endif
     }
@@ -719,6 +739,50 @@ static char *quote_output_filename(const char *filename)
     return quoted;
 }
 
+/* Build a unique temporary output path next to the requested destination.
+ * FFmpeg writes only this path; the destination is replaced after the encoder
+ * has finalized a non-empty file, so a failed start cannot damage an existing
+ * recording. */
+static char *make_temp_output_filename(const char *filename)
+{
+    unsigned long pid;
+    size_t size = strlen(filename) + 64;
+    char *result = lib_malloc(size);
+
+    if (result == NULL) {
+        return NULL;
+    }
+#ifdef WINDOWS_COMPILE
+    pid = (unsigned long)GetCurrentProcessId();
+#else
+    pid = (unsigned long)getpid();
+#endif
+    tempfilename_sequence++;
+    snprintf(result, size, "%s.vice-%lu-%lu.part", filename, pid,
+             tempfilename_sequence);
+    return result;
+}
+
+static int replace_output_file(const char *source, const char *destination)
+{
+#ifdef WINDOWS_COMPILE
+    return MoveFileExA(source, destination,
+                       MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) ? 0 : -1;
+#else
+    return rename(source, destination);
+#endif
+}
+
+/* Remove only this attempt's partial output; never touch outfilename. */
+static void discard_temp_output(void)
+{
+    if (tempfilename != NULL) {
+        if (remove(tempfilename) == 0) {
+            log_warning(ffmpeg_log, "ffmpegexedrv: Removed incomplete recording '%s'", tempfilename);
+        }
+    }
+}
+
 static void close_stream(void);
 
 static int start_ffmpeg_executable(void)
@@ -740,6 +804,25 @@ static int start_ffmpeg_executable(void)
     quoted_filename = quote_output_filename(outfilename);
     if (quoted_filename == NULL) {
         log_error(ffmpeg_log, "ffmpegexedrv: Invalid output filename");
+        return -1;
+    }
+    lib_free(quoted_filename);
+    quoted_filename = NULL;
+
+    if (tempfilename != NULL) {
+        lib_free(tempfilename);
+        tempfilename = NULL;
+    }
+    tempfilename = make_temp_output_filename(outfilename);
+    if (tempfilename == NULL) {
+        log_error(ffmpeg_log, "ffmpegexedrv: Could not allocate temporary output filename");
+        return -1;
+    }
+    quoted_filename = quote_output_filename(tempfilename);
+    if (quoted_filename == NULL) {
+        log_error(ffmpeg_log, "ffmpegexedrv: Invalid temporary output filename");
+        lib_free(tempfilename);
+        tempfilename = NULL;
         return -1;
     }
 
@@ -975,11 +1058,9 @@ fail:
 
 startup_fail:
     close_stream();
-    if (outfilename != NULL) {
-        if (remove(outfilename) == 0) {
-            log_warning(ffmpeg_log, "ffmpegexedrv: Removed incomplete recording '%s'", outfilename);
-        }
-    }
+    /* Remove only this attempt's temporary file; a pre-existing destination
+       must stay untouched when startup fails. */
+    discard_temp_output();
     if (ffmpeg_pid != 0) {
         if (coproc_running(ffmpeg_pid)) {
             kill_coproc(ffmpeg_pid);
@@ -1344,6 +1425,10 @@ static int ffmpegexedrv_save(screenshot_t *screenshot, const char *filename)
     audio_init_done = 0;
     video_init_done = 0;
     file_init_done = 0;
+    if (tempfilename != NULL) {
+        lib_free(tempfilename);
+        tempfilename = NULL;
+    }
 
     if (test_ffmpeg_executable() < 0) {
         screenshot_stop_recording();
@@ -1427,7 +1512,8 @@ static int ffmpegexedrv_close(screenshot_t *screenshot)
     int result = 0;
     int exit_code = -1;
     int wait_status;
-    const char *closed_filename;
+    const char *final_filename;
+    const char *part_filename;
 
     DBG(("ffmpegexedrv_close"));
 
@@ -1458,28 +1544,36 @@ static int ffmpegexedrv_close(screenshot_t *screenshot)
         ffmpeg_pid = 0;
     }
 
-    closed_filename = outfilename;
-    if (file_init_done && (result == 0) && (closed_filename != NULL)) {
+    final_filename = outfilename;
+    part_filename = tempfilename;
+    if (file_init_done && (result == 0) && (final_filename != NULL)) {
         size_t output_length = 0;
-        if ((archdep_stat(closed_filename, &output_length, NULL) < 0) || (output_length == 0)) {
-            log_error(ffmpeg_log, "ffmpegexedrv: FFmpeg produced no usable output file '%s'", closed_filename);
+        if ((part_filename == NULL) ||
+                (archdep_stat(part_filename, &output_length, NULL) < 0) ||
+                (output_length == 0)) {
+            log_error(ffmpeg_log, "ffmpegexedrv: FFmpeg produced no usable output file for '%s'",
+                      final_filename);
+            result = -1;
+        } else if (replace_output_file(part_filename, final_filename) < 0) {
+            log_error(ffmpeg_log, "ffmpegexedrv: Could not move finalized recording to '%s'",
+                      final_filename);
             result = -1;
         } else {
             log_message(ffmpeg_log, "ffmpegexedrv: FFmpeg finalized '%s' (%lu bytes)",
-                        closed_filename, (unsigned long)output_length);
+                        final_filename, (unsigned long)output_length);
         }
     }
 
-    if (result < 0 && (closed_filename != NULL)) {
-        if (remove(closed_filename) == 0) {
-            log_warning(ffmpeg_log, "ffmpegexedrv: Removed incomplete recording '%s'", closed_filename);
-        } else {
-            log_warning(ffmpeg_log, "ffmpegexedrv: Could not remove incomplete recording '%s'", closed_filename);
-        }
+    if (result < 0) {
+        discard_temp_output();
     }
 
     file_init_done = 0;
 
+    if (tempfilename) {
+        lib_free(tempfilename);
+        tempfilename = NULL;
+    }
     if (outfilename) {
         lib_free(outfilename);
         outfilename = NULL;
@@ -1583,6 +1677,11 @@ static void ffmpegexedrv_shutdown(void)
     if (ffmpeg_pid != 0) {
         kill_coproc(ffmpeg_pid);
         ffmpeg_pid = 0;
+    }
+    if (tempfilename != NULL) {
+        remove(tempfilename);
+        lib_free(tempfilename);
+        tempfilename = NULL;
     }
 
     if (ffmpegexe_drv.formatlist != NULL) {
