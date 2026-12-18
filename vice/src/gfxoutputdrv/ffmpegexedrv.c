@@ -1383,6 +1383,15 @@ static int ffmpegexedrv_save(screenshot_t *screenshot, const char *filename)
         screenshot_stop_recording();
         return -1;
     }
+    {
+        char *checked_filename = quote_output_filename(filename);
+        if (checked_filename == NULL) {
+            log_error(ffmpeg_log, "ffmpegexedrv: Invalid output filename");
+            screenshot_stop_recording();
+            return -1;
+        }
+        lib_free(checked_filename);
+    }
     if (outfilename != NULL) {
         lib_free(outfilename);
         outfilename = NULL;
