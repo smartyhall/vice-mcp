@@ -40,5 +40,7 @@ typedef pid_t vice_pid_t;
 
 int fork_coproc(int *fd_wr, int *fd_rd, char *cmd, vice_pid_t *childpid);
 void kill_coproc(vice_pid_t pid);
+int coproc_running(vice_pid_t pid);
+int coproc_wait(vice_pid_t pid, unsigned int timeout_ms, int *exit_code);
 
 #endif

@@ -185,6 +185,39 @@ void kill_coproc(vice_pid_t pid)
     }
 }
 
+/* SIGCHLD is ignored by fork_coproc(), so poll liveness instead of waitpid().
+ * exit_code stays -1 because the auto-reaped exit status is not available. */
+int coproc_running(vice_pid_t pid)
+{
+    if (pid <= 0) {
+        return 0;
+    }
+    if (kill(pid, 0) == 0) {
+        return 1;
+    }
+    return (errno == EPERM) ? 1 : 0;
+}
+
+int coproc_wait(vice_pid_t pid, unsigned int timeout_ms, int *exit_code)
+{
+    unsigned int waited = 0;
+
+    if (exit_code != NULL) {
+        *exit_code = -1;
+    }
+    if (pid <= 0) {
+        return -1;
+    }
+    while (coproc_running(pid)) {
+        if (waited >= timeout_ms) {
+            return 0;
+        }
+        archdep_usleep(50000);
+        waited += 50;
+    }
+    return 1;
+}
+
 #elif defined(WINDOWS_COMPILE)
 
 #include "archdep.h"
@@ -231,7 +264,7 @@ static int CreateChildProcess(
         szCmdline,     /* command line */
         NULL,          /* process security attributes */
         NULL,          /* primary thread security attributes */
-        FALSE,         /* handles are inherited */
+        TRUE,          /* inherit redirected standard handles */
         0,             /* creation flags */
         NULL,          /* use parent's environment */
         NULL,          /* use parent's current directory */
@@ -242,11 +275,9 @@ static int CreateChildProcess(
     if (!bSuccess) {
         return -1;
     } else {
-        /* Close handles to the child process and its primary thread.
-            Some applications might keep these handles to monitor the status
-            of the child process, for example. */
+        /* Keep the process handle so ownership code can wait for the child
+           and retrieve its exit code; close it in coproc_wait/kill_coproc. */
         *pid = piProcInfo.hProcess;
-        CloseHandle(piProcInfo.hProcess);
         CloseHandle(piProcInfo.hThread);
 
         /* Close handles to the stdin and stdout pipes no longer needed by the child process.
@@ -313,14 +344,61 @@ int fork_coproc(int *fd_wr, int *fd_rd, char *cmd, vice_pid_t *pid)
 
 void kill_coproc(vice_pid_t pid)
 {
+    DWORD err;
+
+    if (pid == NULL) {
+        return;
+    }
     log_message(LOG_DEFAULT, "terminating child process id: %p", pid);
     if (TerminateProcess(pid, 0) != 0) {
-        if (GetLastError() == ERROR_INVALID_HANDLE) {
+        WaitForSingleObject(pid, 1000);
+    } else {
+        err = GetLastError();
+        if (err == ERROR_INVALID_HANDLE) {
             log_debug(LOG_DEFAULT, "child process id %p does not exist anymore.", pid);
         } else {
             log_error(LOG_DEFAULT, "terminating child process id %p failed.", pid);
         }
     }
+    CloseHandle(pid);
+}
+
+int coproc_running(vice_pid_t pid)
+{
+    DWORD code;
+
+    if (pid == NULL) {
+        return 0;
+    }
+    if (!GetExitCodeProcess(pid, &code)) {
+        return 0;
+    }
+    return (code == STILL_ACTIVE) ? 1 : 0;
+}
+
+int coproc_wait(vice_pid_t pid, unsigned int timeout_ms, int *exit_code)
+{
+    DWORD result;
+    DWORD code = 0;
+
+    if (exit_code != NULL) {
+        *exit_code = -1;
+    }
+    if (pid == NULL) {
+        return -1;
+    }
+    result = WaitForSingleObject(pid, timeout_ms);
+    if (result == WAIT_OBJECT_0) {
+        if (GetExitCodeProcess(pid, &code) && (exit_code != NULL)) {
+            *exit_code = (int)code;
+        }
+        CloseHandle(pid);
+        return 1;
+    }
+    if (result == WAIT_TIMEOUT) {
+        return 0;
+    }
+    return -1;
 }
 
 #else
@@ -335,6 +413,19 @@ int fork_coproc(int *fd_wr, int *fd_rd, char *cmd, vice_pid_t *pid)
 void kill_coproc(vice_pid_t pid)
 {
     log_error(LOG_DEFAULT, "FIXME: kill_coproc() not implemented for this system.");
+}
+
+int coproc_running(vice_pid_t pid)
+{
+    return 0;
+}
+
+int coproc_wait(vice_pid_t pid, unsigned int timeout_ms, int *exit_code)
+{
+    if (exit_code != NULL) {
+        *exit_code = -1;
+    }
+    return -1;
 }
 
 #endif
