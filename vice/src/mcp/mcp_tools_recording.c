@@ -589,6 +589,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     int segment_bytes_specified = 0;
     int keyframe_interval = ZMBV_DEFAULT_KEYFRAME_INTERVAL;
     int keyframe_interval_specified = 0;
+    int zmbv_no_compression = 0;
+    int zmbv_no_compression_specified = 0;
     int result;
     char err[1200];
     char resource_name[64];
@@ -665,6 +667,15 @@ cJSON* mcp_tool_recording_start(cJSON *params)
             }
             keyframe_interval = (int)value;
             keyframe_interval_specified = 1;
+        }
+        item = cJSON_GetObjectItem(params, "zmbv_no_compression");
+        if (item != NULL) {
+            if (!cJSON_IsBool(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                                 "zmbv_no_compression must be a boolean");
+            }
+            zmbv_no_compression = cJSON_IsTrue(item) ? 1 : 0;
+            zmbv_no_compression_specified = 1;
         }
     }
 
@@ -777,6 +788,14 @@ cJSON* mcp_tool_recording_start(cJSON *params)
         return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
                          "keyframe_interval is implemented only for the ZMBV AVI driver");
     }
+    if (zmbv_no_compression_specified && !recording_str_ieq(drv->name, "ZMBV")) {
+        return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
+                         "zmbv_no_compression is implemented only for the ZMBV AVI driver");
+    }
+    if (zmbv_no_compression && keyframe_interval != 1) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "zmbv_no_compression requires keyframe_interval 1");
+    }
 
     canvas = machine_video_canvas_get((unsigned int)recording_canvas_number());
     if (canvas == NULL) {
@@ -785,6 +804,7 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     if (recording_str_ieq(drv->name, "ZMBV")) {
         zmbvdrv_set_segment_bytes(segment_bytes);
         zmbvdrv_set_keyframe_interval(keyframe_interval);
+        zmbvdrv_set_no_compression(zmbv_no_compression);
     }
 
     /* Remember old settings so a failed start can restore them. */
@@ -901,6 +921,7 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     if (recording_str_ieq(drv->name, "ZMBV")) {
         cJSON_AddNumberToObject(response, "segment_bytes_limit", (double)segment_bytes);
         cJSON_AddNumberToObject(response, "keyframe_interval", keyframe_interval);
+        cJSON_AddBoolToObject(response, "zmbv_no_compression", zmbv_no_compression ? 1 : 0);
         recording_add_segments(response);
     }
     return response;

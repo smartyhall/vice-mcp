@@ -10954,6 +10954,8 @@ extern void test_soundmovie_set_counters(int active, int sample_rate, int channe
 extern uint64_t test_zmbv_get_segment_bytes(void);
 extern int test_zmbv_get_keyframe_interval(void);
 extern void test_zmbv_reset_keyframe_interval(void);
+extern int test_zmbv_get_no_compression(void);
+extern void test_zmbv_reset_no_compression(void);
 extern void vsync_set_warp_mode(int val);
 
 static cJSON *recording_start_request(const char *driver, const char *container,
@@ -11174,6 +11176,26 @@ TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values)
     cJSON_Delete(params);
     ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
     cJSON_Delete(response);
+
+    /* Uncompressed keyframes require interval 1. */
+    test_zmbv_reset_no_compression();
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf4.avi", 0);
+    cJSON_AddBoolToObject(params, "zmbv_no_compression", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf4.avi", 1);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 1);
+    cJSON_AddBoolToObject(params, "zmbv_no_compression", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_no_compression(), 1);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "zmbv_no_compression")));
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
 
     test_canvas_reset(0);
     test_recording_reset();
