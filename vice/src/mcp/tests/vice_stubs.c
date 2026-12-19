@@ -420,6 +420,7 @@ void test_vsync_frame(void)
 
 /* Vsync warp mode stubs - WarpMode is not a VICE resource, uses vsync API */
 static int stub_warp_mode = 0;
+void sound_set_recording_density_lock(int enable) { (void)enable; }
 void vsync_set_warp_mode(int val) { stub_warp_mode = val ? 1 : 0; }
 int vsync_get_warp_mode(void) { return stub_warp_mode; }
 
