@@ -90,10 +90,36 @@ tick_t tick_now(void)
     return (tick_t)(time_now.QuadPart / ((double)timer_frequency.QuadPart / TICK_PER_SECOND));
 }
 
+tick64_t tick_now_64(void)
+{
+    LARGE_INTEGER time_now;
+    uint64_t seconds, remainder;
+
+    QueryPerformanceCounter(&time_now);
+    if (timer_frequency.QuadPart <= 0) {
+        return 0;
+    }
+    seconds = (uint64_t)(time_now.QuadPart / timer_frequency.QuadPart);
+    remainder = (uint64_t)(time_now.QuadPart % timer_frequency.QuadPart);
+    return seconds * (uint64_t)TICK_PER_SECOND +
+           (uint64_t)((double)remainder * (double)TICK_PER_SECOND /
+                      (double)timer_frequency.QuadPart);
+}
+
 #elif defined(MACOS_COMPILE)
 tick_t tick_now(void)
 {
     return NANO_TO_TICK(mach_absolute_time() * timebase_info.numer / timebase_info.denom);
+}
+
+tick64_t tick_now_64(void)
+{
+    if (timebase_info.denom == 0) {
+        return 0;
+    }
+    return (uint64_t)(((double)mach_absolute_time() * (double)timebase_info.numer /
+                       (double)timebase_info.denom) /
+                      ((double)NANO_PER_SECOND / (double)TICK_PER_SECOND));
 }
 
 #else
@@ -111,7 +137,32 @@ tick_t tick_now(void)
 
     return NANO_TO_TICK(((uint64_t)NANO_PER_SECOND * now.tv_sec) + now.tv_nsec);
 }
+
+tick64_t tick_now_64(void)
+{
+    struct timespec now;
+
+#if defined(LINUX_COMPILE)
+    clock_gettime(CLOCK_MONOTONIC_RAW, &now);
+#elif defined(FREEBSD_COMPILE)
+    clock_gettime(CLOCK_MONOTONIC_PRECISE, &now);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &now);
 #endif
+
+    return (uint64_t)now.tv_sec * (uint64_t)TICK_PER_SECOND +
+           (uint64_t)now.tv_nsec / (NANO_PER_SECOND / TICK_PER_SECOND);
+}
+#endif
+
+tick64_t tick_now_64_delta(tick64_t previous_tick)
+{
+    tick64_t now = tick_now_64();
+
+    /* Keep the recording clock monotonic even if a platform source steps back
+     * by a tiny amount (for example Windows cross-core performance counters). */
+    return now >= previous_tick ? now - previous_tick : 0;
+}
 
 #ifdef WINDOWS_COMPILE
 static inline void sleep_impl(tick_t sleep_ticks)

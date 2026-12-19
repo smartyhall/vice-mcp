@@ -79,7 +79,7 @@ static char *autosave_screenshot_format;
 static screenshot_recording_stats_t recording_stats;
 static screenshot_recording_event_t recording_events[SCREENSHOT_RECORDING_MAX_EVENTS];
 static int recording_event_count;
-static tick_t recording_start_tick;
+static tick64_t recording_start_tick;
 static int recording_session_valid;
 static int recording_last_warp_state;
 static int recording_warp_known;
@@ -110,12 +110,33 @@ static uint64_t screenshot_recording_clock_now(void)
     return recording_stats.emulated_cycles_start + screenshot_recording_elapsed_cycles();
 }
 
+uint64_t screenshot_recording_emulated_cycles_now(void)
+{
+    return screenshot_recording_clock_now();
+}
+
+static uint64_t screenshot_recording_host_elapsed_ticks(void)
+{
+    if (!recording_session_valid) {
+        return 0;
+    }
+    return tick_now_64_delta(recording_start_tick);
+}
+
 static double screenshot_recording_host_elapsed(void)
 {
+    uint64_t ticks;
+    tick_t rate;
+
     if (!recording_session_valid) {
         return 0.0;
     }
-    return (double)tick_now_delta(recording_start_tick) / (double)tick_per_second();
+    ticks = screenshot_recording_host_elapsed_ticks();
+    rate = tick_per_second();
+    if (rate == 0) {
+        return 0.0;
+    }
+    return (double)ticks / (double)rate;
 }
 
 void screenshot_recording_note_event(const char *name, const char *detail)
@@ -136,6 +157,7 @@ void screenshot_recording_note_event(const char *name, const char *detail)
     if (detail != NULL) {
         snprintf(event->detail, sizeof(event->detail), "%s", detail);
     }
+    event->host_elapsed_ticks = screenshot_recording_host_elapsed_ticks();
     event->host_elapsed_s = screenshot_recording_host_elapsed();
     event->emulated_frames = recording_stats.frames_submitted;
     event->emulated_cycles = screenshot_recording_clock_now();
@@ -198,6 +220,7 @@ void screenshot_recording_get_stats(screenshot_recording_stats_t *stats)
     stats->active = (recording_driver != NULL);
     stats->warp_mode = vsync_get_warp_mode() ? 1 : 0;
     if (stats->active) {
+        stats->host_elapsed_ticks = screenshot_recording_host_elapsed_ticks();
         stats->host_elapsed_s = screenshot_recording_host_elapsed();
         stats->emulated_cycles_now = screenshot_recording_clock_now();
     }
@@ -405,7 +428,7 @@ int screenshot_save(const char *drvname, const char *filename,
         memset(&recording_stats, 0, sizeof(recording_stats));
         recording_event_count = 0;
         recording_session_valid = 1;
-        recording_start_tick = tick_now();
+        recording_start_tick = tick_now_64();
         recording_elapsed_cycles = 0;
         recording_epoch_start_clock = (uint64_t)maincpu_clk;
         recording_reset_clock = 0;
@@ -527,6 +550,7 @@ void screenshot_stop_recording(void)
     }
 
     recording_stats.emulated_cycles_now = screenshot_recording_clock_now();
+    recording_stats.host_elapsed_ticks = screenshot_recording_host_elapsed_ticks();
     recording_stats.host_elapsed_s = screenshot_recording_host_elapsed();
     {
         char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];

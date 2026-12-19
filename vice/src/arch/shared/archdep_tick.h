@@ -43,6 +43,11 @@
 /* Using a 32-bit type for tick_t prevents wraparound bugs on platforms with 32-bit timers */
 typedef uint32_t tick_t;
 
+/* A 64-bit monotonic tick type for long-running measurements such as movie
+ * recording.  tick_t intentionally wraps every ~71.6 minutes at 1 MHz; code
+ * that must measure multi-hour durations uses this type instead. */
+typedef uint64_t tick64_t;
+
 #define TICK_TO_MILLI(tick) ((uint32_t) (uint64_t)((double)(tick) * ((double)MILLI_PER_SECOND / TICK_PER_SECOND)))
 #define TICK_TO_MICRO(tick) ((uint32_t) (uint64_t)((double)(tick) * ((double)MICRO_PER_SECOND / TICK_PER_SECOND)))
 #define TICK_TO_NANO(tick)  ((uint64_t) (uint64_t)((double)(tick) * ((double)NANO_PER_SECOND  / TICK_PER_SECOND)))
@@ -55,6 +60,12 @@ tick_t tick_per_second(void);
 
 /* Get time in ticks. */
 tick_t tick_now(void);
+
+/* Get monotonic time in 64-bit ticks; does not wrap in practice. */
+tick64_t tick_now_64(void);
+
+/* Get number of 64-bit ticks since a previous 64-bit tick; never negative. */
+tick64_t tick_now_64_delta(tick64_t previous_tick);
 
 /* Get time in ticks, compensating for the +/- 1 tick that is possible on Windows. */
 tick_t tick_now_after(tick_t previous_tick);
