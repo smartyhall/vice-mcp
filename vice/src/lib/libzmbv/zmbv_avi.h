@@ -28,8 +28,20 @@ extern "C" {
 
 typedef struct zmbv_avi_s *zmbv_avi_t;
 
+/* Largest RIFF/AVI payload that fits in the 32-bit RIFF and idx1 fields. */
+#define ZMBV_AVI_MAX_FILE_BYTES 0xFFF00000ULL
+
 extern zmbv_avi_t zmbv_avi_start (const char *fname, int width, int height, double fps, int audiorate);
 extern int zmbv_avi_stop (zmbv_avi_t zavi);
+
+/* Current file size (header + written chunks); 0 on error. */
+extern uint64_t zmbv_avi_size (zmbv_avi_t zavi);
+
+/* Total PCM bytes written so far. */
+extern uint64_t zmbv_avi_audio_bytes (zmbv_avi_t zavi);
+
+/* Total video frames written so far. */
+extern uint32_t zmbv_avi_frames (zmbv_avi_t zavi);
 
 extern int zmbv_avi_write_chunk (zmbv_avi_t zavi, const char tag[4], uint32_t size, const void *data, uint32_t flags);
 

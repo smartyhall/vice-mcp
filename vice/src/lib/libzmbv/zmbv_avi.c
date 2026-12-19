@@ -255,7 +255,22 @@ quit:
     if (zavi->index != NULL) free(zavi->index);
     free(zavi);
   }
-  return -1;
+  return res;
+}
+
+uint64_t zmbv_avi_size (zmbv_avi_t zavi) {
+  if (zavi == NULL) return 0;
+  return (uint64_t)AVI_HEADER_SIZE + (uint64_t)zavi->written + (uint64_t)zavi->indexused;
+}
+
+uint64_t zmbv_avi_audio_bytes (zmbv_avi_t zavi) {
+  if (zavi == NULL) return 0;
+  return (uint64_t)zavi->audiowritten;
+}
+
+uint32_t zmbv_avi_frames (zmbv_avi_t zavi) {
+  if (zavi == NULL) return 0;
+  return zavi->frames;
 }
 
 #undef AVIOUT4
@@ -274,9 +289,16 @@ int zmbv_avi_write_chunk (zmbv_avi_t zavi, const char tag[4], uint32_t size, con
     chunk[3] = tag[3];
     d = HTOLE32(size);
     memcpy(&chunk[4], &d, 4);
+    writesize = (size+1)&~1;
+    /* Refuse to wrap the 32-bit RIFF size, movi size, or idx1 offsets.  The
+     * recording layer rotates or stops before this limit; silently writing a
+     * wrapped header would corrupt the preservation master. */
+    if ((uint64_t)zavi->written + (uint64_t)writesize + 8 +
+        (uint64_t)zavi->indexused + 16 + AVI_HEADER_SIZE > ZMBV_AVI_MAX_FILE_BYTES) {
+      goto error;
+    }
     // write the actual data
     if (write(zavi->fd, chunk, 8) != 8) goto error;
-    writesize = (size+1)&~1;
     if (size > 0 && write(zavi->fd, data, size) != size) goto error;
     if (writesize != size) {
       uint8_t b;
@@ -331,7 +353,12 @@ int zmbv_avi_write_chunk_audio (zmbv_avi_t zavi, const void *data, int size) {
     //int res = zmbv_avi_write_chunk(zavi, "01wb", zavi->audioused*4, zavi->audiobuf, 0);
     int res = zmbv_avi_write_chunk(zavi, "01wb", size, data, 0);
     //zavi->audiowritten = zavi->audioused*4;
-    zavi->audiowritten = size;
+    if (res != 0) return -1;
+    if (zavi->audiowritten > UINT32_MAX - (uint32_t)size) {
+      zavi->was_file_error = 1;
+      return -1;
+    }
+    zavi->audiowritten += (uint32_t)size;
     //zavi->audioused = 0;
     return res;
   }

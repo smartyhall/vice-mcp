@@ -10951,6 +10951,7 @@ extern void test_recording_add_event(const char *name, const char *detail,
 extern void test_soundmovie_set_counters(int active, int sample_rate, int channels,
                                          uint64_t submitted, uint64_t encoded,
                                          uint64_t encode_calls, int buffer_used, int buffer_size);
+extern uint64_t test_zmbv_get_segment_bytes(void);
 extern void vsync_set_warp_mode(int val);
 
 static cJSON *recording_start_request(const char *driver, const char *container,
@@ -11090,6 +11091,51 @@ TEST(recording_start_rejects_invalid_requests)
     /* Stop without an active recording. */
     response = mcp_tool_recording_stop(NULL);
     ASSERT_INT_EQ(response_code(response), MCP_ERROR_RECORDING_FAILED);
+    cJSON_Delete(response);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values)
+{
+    cJSON *params, *response;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_seg.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "segment_bytes_limit")->valuedouble, 2000000000);
+    ASSERT_TRUE(test_zmbv_get_segment_bytes() == 2000000000ULL);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_seg.avi", 1);
+    cJSON_AddNumberToObject(params, "segment_bytes", 134217728);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(test_zmbv_get_segment_bytes() == 134217728ULL);
+    ASSERT_TRUE(cJSON_GetObjectItem(response, "segment_bytes_limit")->valuedouble == 134217728.0);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_seg2.avi", 0);
+    cJSON_AddNumberToObject(params, "segment_bytes", -1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_seg3.avi", 0);
+    cJSON_AddNumberToObject(params, "segment_bytes", 5000000000.0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
     cJSON_Delete(response);
 
     test_canvas_reset(0);
@@ -11877,6 +11923,7 @@ int main(void)
     RUN_TEST(recording_tools_are_advertised);
     RUN_TEST(recording_capabilities_lists_native_drivers);
     RUN_TEST(recording_start_rejects_invalid_requests);
+    RUN_TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values);
     RUN_TEST(recording_start_and_duplicate_start_refused);
     RUN_TEST(recording_start_failure_reports_error);
     RUN_TEST(recording_start_detects_driver_that_stopped_silently);

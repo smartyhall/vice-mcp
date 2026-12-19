@@ -166,6 +166,7 @@ typedef struct screenshot_recording_stats_s {
     uint64_t sync_warnings;
     double max_sync_behind_ms;
     double host_elapsed_s;
+    uint64_t host_elapsed_ticks;    /* measured: 64-bit monotonic ticks */
     int64_t started_unix_s;
 } screenshot_recording_stats_t;
 
@@ -173,6 +174,7 @@ typedef struct screenshot_recording_event_s {
     char name[SCREENSHOT_RECORDING_EVENT_NAME_LEN];
     char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
     double host_elapsed_s;
+    uint64_t host_elapsed_ticks;
     uint64_t emulated_frames;
     uint64_t emulated_cycles;
 } screenshot_recording_event_t;
@@ -184,6 +186,7 @@ void screenshot_recording_note_event(const char *name, const char *detail);
 void screenshot_recording_note_reset(const char *event_name);
 void screenshot_recording_clock_reset(void);
 void screenshot_recording_note_sync_warning(double behind_ms);
+uint64_t screenshot_recording_emulated_cycles_now(void);
 void screenshot_prepare_reopen(void);
 void screenshot_try_reopen(void);
 const char *screenshot_get_fext_for_format(const char *format);

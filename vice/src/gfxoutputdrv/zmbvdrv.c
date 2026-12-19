@@ -34,6 +34,7 @@
 #include <string.h>
 
 #include "archdep.h"
+#include "archdep_tick.h"
 #include "cmdline.h"
 #include "gfxoutput.h"
 #include "lib.h"
@@ -127,6 +128,178 @@ static int audio_freq = 48000;    /* initialized by zmbv_soundmovie_init */
 static int audio_channels = 1;       /* initialized by zmbv_soundmovie_init */
 
 static double video_framerate = 50.125f; /* initialized by zmbvdrv_init_video */
+
+/* Long-duration AVI segmentation.  Each segment is an independent,
+ * finalized ZMBV+PCM AVI below the 32-bit RIFF limit.  Rotation happens
+ * after a complete video frame, so frame and audio sample ranges remain
+ * contiguous across segments. */
+static uint64_t segment_limit_bytes = ZMBV_DEFAULT_SEGMENT_BYTES;
+static int segment_count_value;
+static int segment_active_index = -1;
+static zmbv_recording_segment_t segment_records[ZMBV_MAX_SEGMENTS];
+static char segment_base_path[ZMBV_SEGMENT_PATH_LEN];
+static uint64_t segment_total_frames;
+static uint64_t segment_recording_start_tick;
+
+static uint64_t zmbvdrv_host_ticks_now(void)
+{
+    uint64_t now = tick_now_64();
+    return now >= segment_recording_start_tick ? now - segment_recording_start_tick : 0;
+}
+
+static double zmbvdrv_ticks_to_s(uint64_t ticks)
+{
+    tick_t rate = tick_per_second();
+    return rate > 0 ? (double)ticks / (double)rate : 0.0;
+}
+
+void zmbvdrv_set_segment_bytes(uint64_t bytes)
+{
+    if (bytes > ZMBV_MAX_SEGMENT_BYTES) {
+        bytes = ZMBV_MAX_SEGMENT_BYTES;
+    }
+    segment_limit_bytes = bytes;
+}
+
+uint64_t zmbvdrv_get_segment_bytes(void)
+{
+    return segment_limit_bytes;
+}
+
+int zmbvdrv_segment_count(void)
+{
+    return segment_count_value;
+}
+
+static int zmbvdrv_segment_path(int index, char *out, size_t out_size)
+{
+    int written;
+
+    if (index == 0) {
+        written = snprintf(out, out_size, "%s", segment_base_path);
+    } else {
+        const char *sep = strrchr(segment_base_path, '/');
+        const char *back = strrchr(segment_base_path, '\\');
+        const char *dot;
+        size_t stem_len;
+
+        if (back != NULL && (sep == NULL || back > sep)) {
+            sep = back;
+        }
+        dot = strrchr(segment_base_path, '.');
+        if (dot == NULL || (sep != NULL && dot < sep) || dot == segment_base_path) {
+            dot = segment_base_path + strlen(segment_base_path);
+        }
+        stem_len = (size_t)(dot - segment_base_path);
+        written = snprintf(out, out_size, "%.*s.part%06d%s",
+                           (int)stem_len, segment_base_path, index, dot);
+    }
+    return (written >= 0 && (size_t)written < out_size) ? 0 : -1;
+}
+
+static int zmbvdrv_segment_begin(int index, const char *path)
+{
+    zmbv_recording_segment_t *record;
+    uint64_t cycles = screenshot_recording_emulated_cycles_now();
+    uint64_t ticks = zmbvdrv_host_ticks_now();
+
+    if (index < 0 || index >= ZMBV_MAX_SEGMENTS) {
+        return -1;
+    }
+    record = &segment_records[index];
+    memset(record, 0, sizeof(*record));
+    record->index = index;
+    record->rotation_reason = 0;
+    record->discontinuity = 0;
+    snprintf(record->path, sizeof(record->path), "%s", path);
+    record->frame_start = segment_total_frames;
+    record->frame_end = segment_total_frames;
+    record->emulated_cycles_start = cycles;
+    record->emulated_cycles_end = cycles;
+    record->host_start_ticks = ticks;
+    record->host_end_ticks = ticks;
+    segment_active_index = index;
+    segment_count_value = index + 1;
+    return 0;
+}
+
+static int zmbvdrv_segment_finalize_current(int reason)
+{
+    zmbv_recording_segment_t *record;
+    size_t file_size = 0;
+    unsigned int isdir = 0;
+    int stop_rc = 0;
+
+    if (segment_active_index < 0 || segment_active_index >= segment_count_value) {
+        return -1;
+    }
+    record = &segment_records[segment_active_index];
+    record->emulated_cycles_end = screenshot_recording_emulated_cycles_now();
+    record->host_end_ticks = zmbvdrv_host_ticks_now();
+    if (zavi != NULL) {
+        stop_rc = zmbv_avi_stop(zavi);
+        zavi = NULL;
+    }
+    if (archdep_stat(record->path, &file_size, &isdir) == 0 && !isdir) {
+        record->bytes = (uint64_t)file_size;
+    }
+    record->closed = 1;
+    record->rotation_reason = reason;
+    return stop_rc;
+}
+
+static int zmbvdrv_segment_rotate(void)
+{
+    char next_path[ZMBV_SEGMENT_PATH_LEN];
+    int next_index;
+
+    if (zmbvdrv_segment_finalize_current(1) != 0) {
+        log_error(LOG_DEFAULT, "zmbvdrv: failed to finalize AVI segment at size threshold");
+        return -1;
+    }
+    next_index = segment_count_value;
+    if (next_index >= ZMBV_MAX_SEGMENTS) {
+        log_error(LOG_DEFAULT, "zmbvdrv: maximum AVI segment count %d reached", ZMBV_MAX_SEGMENTS);
+        return -1;
+    }
+    if (zmbvdrv_segment_path(next_index, next_path, sizeof(next_path)) < 0) {
+        log_error(LOG_DEFAULT, "zmbvdrv: next AVI segment path is too long");
+        return -1;
+    }
+    zavi = zmbv_avi_start(next_path, video_width, video_height, video_framerate, audio_freq);
+    if (zavi == NULL) {
+        log_error(LOG_DEFAULT, "zmbvdrv: cannot create AVI segment %s", next_path);
+        return -1;
+    }
+    if (zmbvdrv_segment_begin(next_index, next_path) < 0) {
+        zmbv_avi_stop(zavi);
+        zavi = NULL;
+        return -1;
+    }
+    /* The first frame of a new AVI must be a keyframe. */
+    frameno = 0;
+    log_message(LOG_DEFAULT, "zmbvdrv: rotated to AVI segment %d: %s",
+                next_index, next_path);
+    return 0;
+}
+
+int zmbvdrv_segment_get(int index, zmbv_recording_segment_t *segment)
+{
+    if (segment == NULL || index < 0 || index >= segment_count_value) {
+        return -1;
+    }
+    *segment = segment_records[index];
+    if (index == segment_active_index && !segment->closed) {
+        if (zavi != NULL) {
+            segment->bytes = zmbv_avi_size(zavi);
+        }
+        segment->emulated_cycles_end = screenshot_recording_emulated_cycles_now();
+        segment->host_end_ticks = zmbvdrv_host_ticks_now();
+    }
+    segment->host_start_s = zmbvdrv_ticks_to_s(segment->host_start_ticks);
+    segment->host_end_s = zmbvdrv_ticks_to_s(segment->host_end_ticks);
+    return 0;
+}
 
 CLOCK clk_startframe;
 CLOCK clk_frame_cycles;
@@ -326,6 +499,7 @@ static int zmbv_soundmovie_init(int speed, int channels, soundmovie_buffer_t ** 
 static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
 {
     int ret = 0;
+    uint64_t written_bytes = 0;
 
     clk_last_audio_frame = clk_this_audio_frame;
     clk_this_audio_frame = maincpu_clk;
@@ -343,6 +517,7 @@ static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
             cur_audio[o+1] = audio_in->buffer[i];
         }
         /* write avi chunks */
+        written_bytes = (uint64_t)audio_in->used * 4;
         if (zmbv_avi_write_chunk_audio(zavi, &cur_audio[0], audio_in->used * 4) < 0) {
             LOG(("FATAL: can't write audio frame for screen #%d", frameno));
             ret = -1;
@@ -357,12 +532,22 @@ static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
             cur_audio[o+1] = audio_in->buffer[i+1];
         }
         /* write avi chunks */
+        written_bytes = (uint64_t)audio_in->used * 2;
         if (zmbv_avi_write_chunk_audio(zavi, &audio_in->buffer[0], audio_in->used * 2) < 0) {
             LOG(("FATAL: can't write audio frame for screen #%d", frameno));
             ret = -1;
         }
     } else {
         ret = -1;
+    }
+
+    if (ret == 0 && written_bytes > 0 &&
+        segment_active_index >= 0 && segment_active_index < segment_count_value) {
+        zmbv_recording_segment_t *record = &segment_records[segment_active_index];
+        record->audio_bytes += written_bytes;
+        /* The AVI header is always stereo 16-bit PCM (4 bytes per sample
+         * frame); mono input is duplicated to stereo before writing. */
+        record->audio_samples = record->audio_bytes / 4ULL;
     }
 
     audio_in->used = 0;
@@ -555,6 +740,25 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
 
     frameno = 0;
 
+    segment_recording_start_tick = tick_now_64();
+    segment_total_frames = 0;
+    segment_count_value = 0;
+    segment_active_index = -1;
+    snprintf(segment_base_path, sizeof(segment_base_path), "%s", filename);
+    {
+        char first_path[ZMBV_SEGMENT_PATH_LEN];
+        if (zmbvdrv_segment_path(0, first_path, sizeof(first_path)) < 0 ||
+            zmbvdrv_segment_begin(0, first_path) < 0) {
+            log_error(LOG_DEFAULT, "zmbvdrv: cannot initialize recording segment metadata");
+            if (zavi != NULL) {
+                zmbv_avi_stop(zavi);
+                zavi = NULL;
+            }
+            segment_active_index = -1;
+            return -1;
+        }
+    }
+
     soundmovie_start(&zmbvdrv_soundmovie_funcs);
 
     return 0;
@@ -576,7 +780,14 @@ static int zmbvdrv_close(screenshot_t *screenshot)
     if (video_work_buffer != NULL) { free(video_work_buffer); video_work_buffer = NULL; }
     zmbv_codec_free(zcodec);
 
-    zmbv_avi_stop(zavi);
+    if (segment_active_index >= 0) {
+        if (zmbvdrv_segment_finalize_current(0) != 0) {
+            log_error(LOG_DEFAULT, "zmbvdrv: failed to finalize the active AVI segment");
+        }
+    } else if (zavi != NULL) {
+        zmbv_avi_stop(zavi);
+        zavi = NULL;
+    }
 
     /* free the stream */
     log_debug(LOG_DEFAULT, "zmbvdrv: Closed successfully");
@@ -645,6 +856,21 @@ static int zmbvdrv_record(screenshot_t *screenshot)
     if (zmbv_avi_write_chunk_video(zavi, video_work_buffer, written) < 0) {
         LOG(("FATAL: can't write compressed frame for screen #%d", frameno));
         goto quit;
+    }
+    if (segment_active_index >= 0 && segment_active_index < segment_count_value) {
+        zmbv_recording_segment_t *record = &segment_records[segment_active_index];
+        record->frames++;
+        record->frame_end++;
+        segment_total_frames++;
+        record->emulated_cycles_end = screenshot_recording_emulated_cycles_now();
+        record->host_end_ticks = zmbvdrv_host_ticks_now();
+    }
+    if (segment_limit_bytes > 0 && zavi != NULL &&
+        zmbv_avi_size(zavi) >= segment_limit_bytes) {
+        if (zmbvdrv_segment_rotate() < 0) {
+            LOG(("FATAL: can't rotate AVI segment after screen #%d", frameno));
+            goto quit;
+        }
     }
     ret = 0;
 quit:

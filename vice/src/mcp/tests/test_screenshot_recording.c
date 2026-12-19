@@ -189,6 +189,8 @@ int util_string_set(char **str, const char *new_value)
 }
 
 static tick_t test_tick = 1000000;
+typedef uint64_t tick64_t;
+static tick64_t test_tick64 = 1000000000ULL;
 
 tick_t tick_now(void)
 {
@@ -198,6 +200,16 @@ tick_t tick_now(void)
 tick_t tick_now_delta(tick_t previous_tick)
 {
     return test_tick - previous_tick;
+}
+
+tick64_t tick_now_64(void)
+{
+    return test_tick64;
+}
+
+tick64_t tick_now_64_delta(tick64_t previous_tick)
+{
+    return test_tick64 >= previous_tick ? test_tick64 - previous_tick : 0;
 }
 
 tick_t tick_per_second(void)
@@ -348,6 +360,7 @@ static void reset_state(void)
     fake_save_filename[0] = '\0';
     test_warp_mode = 0;
     test_tick = 1000000;
+    test_tick64 = 1000000000ULL;
     maincpu_clk = 0;
     remove(test_master);
     screenshot_init();
@@ -480,12 +493,44 @@ static void test_clock_accounting_across_repeated_resets(void)
     reset_state();
 }
 
+static void test_host_clock_crosses_32bit_boundary_monotonic(void)
+{
+    screenshot_recording_stats_t stats;
+    screenshot_recording_event_t event;
+    const uint64_t hour_ticks = 3600ULL * 1000000ULL;
+
+    reset_state();
+    /* Start 5 s before the old 32-bit microsecond tick boundary (2^32 ticks =
+     * 4294.967296 s). Advancing 90 minutes crosses the old wrap point but
+     * finishes well below any 64-bit boundary. */
+    test_tick64 = 0x100000000ULL - 5ULL * 1000000ULL;
+    maincpu_clk = 1000;
+    CHECK(screenshot_save("ZMBV", test_master, (struct video_canvas_s *)&test_canvas_storage) == 0);
+
+    test_tick64 += 5ULL * 1000000ULL + hour_ticks;
+    screenshot_recording_get_stats(&stats);
+    CHECK(stats.host_elapsed_ticks == 5ULL * 1000000ULL + hour_ticks);
+    CHECK(stats.host_elapsed_s > 3604.99 && stats.host_elapsed_s < 3605.01);
+
+    screenshot_recording_note_event("after_wrap", "crossed 2^32 ticks");
+    CHECK(screenshot_recording_event_get(screenshot_recording_event_count() - 1, &event) == 0);
+    CHECK(event.host_elapsed_ticks == stats.host_elapsed_ticks);
+
+    screenshot_stop_recording();
+    screenshot_recording_get_stats(&stats);
+    CHECK(stats.host_elapsed_ticks == 5ULL * 1000000ULL + hour_ticks);
+    CHECK(stats.host_elapsed_s > 3604.99 && stats.host_elapsed_s < 3605.01);
+
+    reset_state();
+}
+
 int main(void)
 {
     printf("=== Screenshot Recording Core Tests ===\n");
     test_reopen_uses_stable_arguments();
     test_prepare_reopen_keeps_master();
     test_clock_accounting_across_repeated_resets();
+    test_host_clock_crosses_32bit_boundary_monotonic();
 
     printf("Checks: %d, Failures: %d\n", test_checks, test_failures);
     if (test_failures != 0) {

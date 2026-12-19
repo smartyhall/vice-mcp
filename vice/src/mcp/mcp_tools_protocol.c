@@ -538,6 +538,8 @@ cJSON* mcp_tool_tools_list(cJSON *params)
                 "Audio codec name or numeric id from the selected container's list"));
             cJSON_AddItemToObject(props, "overwrite", mcp_prop_boolean(
                 "Replace an existing output file (default: false; an existing file is refused)"));
+            cJSON_AddItemToObject(props, "segment_bytes", mcp_prop_number(
+                "ZMBV AVI only: rotate to a new segment before this many bytes (default 2000000000; 0 disables rotation; the 32-bit RIFF limit is still enforced)"));
             required = cJSON_CreateArray();
             cJSON_AddItemToArray(required, cJSON_CreateString("path"));
             schema = mcp_schema_object(props, required);

@@ -30,10 +30,12 @@
 #include <string.h>
 #include <stdlib.h>
 #include <ctype.h>
+#include <math.h>
 #include <time.h>
 
 #include "archdep.h"
 #include "gfxoutput.h"
+#include "gfxoutputdrv/zmbvdrv.h"
 #include "lib.h"
 #include "log.h"
 #include "machine.h"
@@ -269,11 +271,85 @@ static void recording_add_events(cJSON *parent)
             cJSON_AddStringToObject(item, "detail", event.detail);
         }
         cJSON_AddNumberToObject(item, "host_elapsed_s", event.host_elapsed_s);
+        cJSON_AddNumberToObject(item, "host_elapsed_ticks", (double)event.host_elapsed_ticks);
         cJSON_AddNumberToObject(item, "emulated_frames", (double)event.emulated_frames);
         cJSON_AddNumberToObject(item, "emulated_cycles", (double)event.emulated_cycles);
         cJSON_AddItemToArray(events, item);
     }
     cJSON_AddItemToObject(parent, "events", events);
+}
+
+static uint64_t recording_add_segments(cJSON *parent)
+{
+    cJSON *segments;
+    int count = zmbvdrv_segment_count();
+    int i;
+    uint64_t total_bytes = 0;
+    long cps = machine_get_cycles_per_second();
+    uint64_t base_cycles = 0;
+    int have_base = 0;
+
+    if (count <= 0) {
+        return 0;
+    }
+    segments = cJSON_CreateArray();
+    if (segments == NULL) {
+        return 0;
+    }
+    for (i = 0; i < count; i++) {
+        zmbv_recording_segment_t segment;
+        cJSON *item;
+        double emulated_start_s = 0.0;
+        double emulated_end_s = 0.0;
+
+        if (zmbvdrv_segment_get(i, &segment) < 0) {
+            continue;
+        }
+        if (!have_base) {
+            base_cycles = segment.emulated_cycles_start;
+            have_base = 1;
+        }
+        if (cps > 0) {
+            emulated_start_s = (double)(segment.emulated_cycles_start - base_cycles) / (double)cps;
+            emulated_end_s = (double)(segment.emulated_cycles_end - base_cycles) / (double)cps;
+        }
+        total_bytes += segment.bytes;
+        item = cJSON_CreateObject();
+        if (item == NULL) {
+            continue;
+        }
+        cJSON_AddNumberToObject(item, "index", segment.index);
+        cJSON_AddStringToObject(item, "path", segment.path);
+        cJSON_AddNumberToObject(item, "bytes", (double)segment.bytes);
+        cJSON_AddNumberToObject(item, "frames", (double)segment.frames);
+        cJSON_AddNumberToObject(item, "frame_start", (double)segment.frame_start);
+        cJSON_AddNumberToObject(item, "frame_end", (double)segment.frame_end);
+        cJSON_AddNumberToObject(item, "audio_bytes", (double)segment.audio_bytes);
+        cJSON_AddNumberToObject(item, "audio_samples", (double)segment.audio_samples);
+        cJSON_AddNumberToObject(item, "emulated_cycles_start", (double)segment.emulated_cycles_start);
+        cJSON_AddNumberToObject(item, "emulated_cycles_end", (double)segment.emulated_cycles_end);
+        cJSON_AddNumberToObject(item, "emulated_start_s", emulated_start_s);
+        cJSON_AddNumberToObject(item, "emulated_end_s", emulated_end_s);
+        cJSON_AddNumberToObject(item, "host_start_ticks", (double)segment.host_start_ticks);
+        cJSON_AddNumberToObject(item, "host_end_ticks", (double)segment.host_end_ticks);
+        cJSON_AddNumberToObject(item, "host_start_s", segment.host_start_s);
+        cJSON_AddNumberToObject(item, "host_end_s", segment.host_end_s);
+        cJSON_AddBoolToObject(item, "closed", segment.closed ? 1 : 0);
+        cJSON_AddNumberToObject(item, "rotation_reason", segment.rotation_reason);
+        cJSON_AddStringToObject(item, "rotation_reason_name",
+            segment.rotation_reason == 1 ? "size_threshold" :
+            (segment.closed ? "final" : "active"));
+        cJSON_AddBoolToObject(item, "discontinuity", segment.discontinuity ? 1 : 0);
+        cJSON_AddStringToObject(item, "continuity",
+            segment.discontinuity ? "discontinuous" : "continuous");
+        cJSON_AddItemToArray(segments, item);
+    }
+    cJSON_AddItemToObject(parent, "segments", segments);
+    cJSON_AddNumberToObject(parent, "segment_count", count);
+    cJSON_AddBoolToObject(parent, "segmented", count > 1 ? 1 : 0);
+    cJSON_AddNumberToObject(parent, "segment_bytes_limit", (double)zmbvdrv_get_segment_bytes());
+    cJSON_AddNumberToObject(parent, "total_bytes", (double)total_bytes);
+    return total_bytes;
 }
 
 static uint64_t recording_cycles_elapsed(const screenshot_recording_stats_t *stats)
@@ -493,6 +569,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     gfxoutputdrv_codec_t *video_codec = NULL;
     struct video_canvas_s *canvas;
     int overwrite = 0;
+    uint64_t segment_bytes = 0;
+    int segment_bytes_specified = 0;
     int result;
     char err[1200];
     char resource_name[64];
@@ -535,6 +613,23 @@ cJSON* mcp_tool_recording_start(cJSON *params)
                 return mcp_error(MCP_ERROR_INVALID_PARAMS, "overwrite must be a boolean");
             }
             overwrite = cJSON_IsTrue(item) ? 1 : 0;
+        }
+        item = cJSON_GetObjectItem(params, "segment_bytes");
+        if (item != NULL) {
+            double value;
+            if (!cJSON_IsNumber(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS, "segment_bytes must be an integer");
+            }
+            value = item->valuedouble;
+            if (!(value >= 0.0) || value != floor(value) ||
+                value > (double)ZMBV_MAX_SEGMENT_BYTES) {
+                snprintf(err, sizeof(err),
+                         "segment_bytes must be 0 (disabled) or between 1 and %.0f",
+                         (double)ZMBV_MAX_SEGMENT_BYTES);
+                return mcp_error(MCP_ERROR_INVALID_PARAMS, err);
+            }
+            segment_bytes = (uint64_t)value;
+            segment_bytes_specified = 1;
         }
     }
 
@@ -627,9 +722,29 @@ cJSON* mcp_tool_recording_start(cJSON *params)
         }
     }
 
+    if (recording_str_ieq(drv->name, "ZMBV")) {
+        if (!segment_bytes_specified) {
+            if (fmt == NULL || recording_str_ieq(fmt->name, "avi")) {
+                segment_bytes = ZMBV_DEFAULT_SEGMENT_BYTES;
+            } else {
+                segment_bytes = 0;
+            }
+        }
+        if (segment_bytes > 0 && fmt != NULL && !recording_str_ieq(fmt->name, "avi")) {
+            return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                             "segment_bytes is supported only for the ZMBV AVI container");
+        }
+    } else if (segment_bytes_specified && segment_bytes > 0) {
+        return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
+                         "segment_bytes is implemented only for the ZMBV AVI driver");
+    }
+
     canvas = machine_video_canvas_get((unsigned int)recording_canvas_number());
     if (canvas == NULL) {
         return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Cannot get video canvas");
+    }
+    if (recording_str_ieq(drv->name, "ZMBV")) {
+        zmbvdrv_set_segment_bytes(segment_bytes);
     }
 
     /* Remember old settings so a failed start can restore them. */
@@ -743,6 +858,10 @@ cJSON* mcp_tool_recording_start(cJSON *params)
             "warp mode is active; VICE skips movie frames while warp is on (see vice.recording.status)");
     }
     recording_add_machine_info(response);
+    if (recording_str_ieq(drv->name, "ZMBV")) {
+        cJSON_AddNumberToObject(response, "segment_bytes_limit", (double)segment_bytes);
+        recording_add_segments(response);
+    }
     return response;
 
 restore_and_fail:
@@ -823,8 +942,12 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     cJSON_AddNumberToObject(response, "frames_failed", (double)stats.frames_failed);
     cJSON_AddNumberToObject(response, "emulated_cycles_elapsed", (double)cycles_elapsed);
     cJSON_AddNumberToObject(response, "host_elapsed_s", stats.host_elapsed_s);
+    cJSON_AddNumberToObject(response, "host_elapsed_ticks", (double)stats.host_elapsed_ticks);
     cJSON_AddBoolToObject(response, "incomplete_due_to_warp", stats.frames_skipped_warp > 0 ? 1 : 0);
     recording_add_machine_info(response);
+    if (recording_str_ieq(stats.driver, "ZMBV")) {
+        recording_add_segments(response);
+    }
     return response;
 }
 
@@ -892,6 +1015,7 @@ cJSON* mcp_tool_recording_status(cJSON *params)
 
     measured = cJSON_CreateObject();
     cJSON_AddNumberToObject(measured, "host_elapsed_s", stats.host_elapsed_s);
+    cJSON_AddNumberToObject(measured, "host_elapsed_ticks", (double)stats.host_elapsed_ticks);
     cJSON_AddNumberToObject(measured, "emulated_cycles_start", (double)stats.emulated_cycles_start);
     cJSON_AddNumberToObject(measured, "emulated_cycles_now", (double)stats.emulated_cycles_now);
     cJSON_AddNumberToObject(measured, "emulated_cycles_elapsed", (double)cycles_elapsed);
@@ -975,5 +1099,8 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     cJSON_AddItemToObject(response, "unavailable", unavailable);
 
     recording_add_events(response);
+    if (recording_str_ieq(stats.driver, "ZMBV")) {
+        recording_add_segments(response);
+    }
     return response;
 }
