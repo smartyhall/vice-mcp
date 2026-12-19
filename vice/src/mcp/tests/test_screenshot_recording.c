@@ -153,6 +153,13 @@ void vsync_on_vsync_do(vsync_callback_func_t callback_func, void *callback_param
     (void)callback_param;
 }
 
+static int test_recording_density_lock = 0;
+
+void sound_set_recording_density_lock(int enable)
+{
+    test_recording_density_lock = enable ? 1 : 0;
+}
+
 int resources_get_string(const char *name, const char **value_return)
 {
     (void)name;
@@ -384,11 +391,14 @@ static void test_reopen_uses_stable_arguments(void)
 {
     reset_state();
     maincpu_clk = 1000;
+    CHECK(test_recording_density_lock == 0);
     CHECK(screenshot_save("ZMBV", test_master, (struct video_canvas_s *)&test_canvas_storage) == 0);
     CHECK(screenshot_is_recording() == 1);
+    CHECK(test_recording_density_lock == 1);
     CHECK(fake_save_calls == 1);
     screenshot_stop_recording();
     CHECK(screenshot_is_recording() == 0);
+    CHECK(test_recording_density_lock == 0);
 
     /* Exercise screenshot_try_reopen() with its aliased saved names. */
     reopen = 1;

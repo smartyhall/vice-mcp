@@ -48,6 +48,7 @@
 #include "palette.h"
 #include "resources.h"
 #include "screenshot.h"
+#include "sound.h"
 #include "uiapi.h"
 #include "util.h"
 #include "video.h"
@@ -465,6 +466,9 @@ int screenshot_save(const char *drvname, const char *filename,
         }
     } else if (drv->record != NULL) {
         char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
+        /* Keep recorded audio at the normal emulated timeline density while
+         * -speed > 100 accelerates host wall time. */
+        sound_set_recording_density_lock(1);
         snprintf(detail, sizeof(detail), "driver=%s path=%s", drv->name, saved_filename);
         screenshot_recording_note_event("recording_start", detail);
         if (recording_stats.warp_mode_at_start) {
@@ -570,6 +574,7 @@ void screenshot_stop_recording(void)
     if (drv->close != NULL) {
         drv->close(NULL);
     }
+    sound_set_recording_density_lock(0);
 }
 
 int screenshot_is_recording(void)

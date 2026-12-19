@@ -258,6 +258,7 @@ int sound_open(void);
 void sound_close(void);
 bool sound_not_sensible_speed_to_play(void);
 void sound_set_relative_speed(int value);
+void sound_set_recording_density_lock(int enable);
 void sound_set_warp_mode(int value);
 void sound_set_machine_parameter(long clock_rate, long ticks_per_frame);
 void sound_snapshot_prepare(void);

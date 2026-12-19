@@ -912,6 +912,9 @@ static double rfsh_per_sec;
 
 /* Speed in percent, tracks relative_speed from vsync.c */
 static double speed_percent;
+/* When a movie recording is active, keep 48 kHz audio sample density tied to
+ * emulated time even if the emulator runs at -speed > 100. */
+static int recording_density_lock;
 
 /* Flag: Is warp mode enabled?  */
 static int warp_mode_enabled;
@@ -1075,6 +1078,12 @@ static int sid_init(void)
 
     /* Keep sample generation at a safe rate while low-speed playback is muted. */
     if (sound_not_sensible_speed_to_play()) {
+        speed_factor = 100;
+    }
+
+    /* Recording captures the emulated audio timeline: host acceleration must
+     * not scale the number of samples generated per emulated second. */
+    if (recording_density_lock) {
         speed_factor = 100;
     }
 
@@ -1851,6 +1860,19 @@ void sound_set_relative_speed(int value)
     if (new_percent != speed_percent) {
         sid_state_changed = TRUE;
         speed_percent = new_percent;
+    }
+}
+
+void sound_set_recording_density_lock(int enable)
+{
+    int new_lock = enable ? 1 : 0;
+
+    if (recording_density_lock == new_lock) {
+        return;
+    }
+    recording_density_lock = new_lock;
+    if (speed_percent > 100) {
+        sid_state_changed = TRUE;
     }
 }
 
