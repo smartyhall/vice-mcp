@@ -1001,8 +1001,13 @@ void soundmovie_get_stats(test_soundmovie_stats_t *stats)
 }
 
 /* ZMBV segment metadata stubs for MCP tool tests. */
+static int test_zmbv_keyframe_interval = 300;
 void zmbvdrv_set_segment_bytes(uint64_t bytes) { test_zmbv_segment_bytes = bytes; }
 uint64_t zmbvdrv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }
+void zmbvdrv_set_keyframe_interval(int frames) { test_zmbv_keyframe_interval = frames; }
+int zmbvdrv_get_keyframe_interval(void) { return test_zmbv_keyframe_interval; }
+int test_zmbv_get_keyframe_interval(void) { return test_zmbv_keyframe_interval; }
+void test_zmbv_reset_keyframe_interval(void) { test_zmbv_keyframe_interval = 300; }
 int zmbvdrv_segment_count(void) { return 0; }
 int zmbvdrv_segment_get(int index, void *segment) { (void)index; (void)segment; return -1; }
 uint64_t test_zmbv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }

@@ -35,6 +35,9 @@
 #define ZMBV_MAX_SEGMENTS 1024
 #define ZMBV_DEFAULT_SEGMENT_BYTES 2000000000ULL
 #define ZMBV_MAX_SEGMENT_BYTES (ZMBV_AVI_MAX_FILE_BYTES - 16ULL * 1024ULL * 1024ULL)
+#define ZMBV_DEFAULT_KEYFRAME_INTERVAL 300
+#define ZMBV_MIN_KEYFRAME_INTERVAL 1
+#define ZMBV_MAX_KEYFRAME_INTERVAL 100000
 
 typedef struct zmbv_recording_segment_s {
     int index;
@@ -62,6 +65,11 @@ void gfxoutput_init_zmbv(int help);
  * rotation (the AVI writer still refuses to wrap the 32-bit RIFF fields). */
 void zmbvdrv_set_segment_bytes(uint64_t bytes);
 uint64_t zmbvdrv_get_segment_bytes(void);
+
+/* Maximum distance between ZMBV keyframes for the next recording. 1 makes
+ * every frame a keyframe (large but fully seekable and lossless). */
+void zmbvdrv_set_keyframe_interval(int frames);
+int zmbvdrv_get_keyframe_interval(void);
 
 /* Completed and active segment metadata for the current/last recording. */
 int zmbvdrv_segment_count(void);
