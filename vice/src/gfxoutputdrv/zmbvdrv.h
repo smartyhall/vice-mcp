@@ -76,6 +76,11 @@ int zmbvdrv_get_overwrite(void);
 void zmbvdrv_set_keyframe_interval(int frames);
 int zmbvdrv_get_keyframe_interval(void);
 
+/* Store keyframes without zlib (ZMBV COMPRESSION_NONE). Only qualified with
+ * keyframe_interval 1; output stays lossless ZMBV and is much larger. */
+void zmbvdrv_set_no_compression(int enable);
+int zmbvdrv_get_no_compression(void);
+
 /* Completed and active segment metadata for the current/last recording. */
 int zmbvdrv_segment_count(void);
 int zmbvdrv_segment_get(int index, zmbv_recording_segment_t *segment);

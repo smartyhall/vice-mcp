@@ -191,6 +191,16 @@ int zmbvdrv_get_keyframe_interval(void)
     return keyframe_interval;
 }
 
+void zmbvdrv_set_no_compression(int enable)
+{
+    no_zlib = enable ? 1 : 0;
+}
+
+int zmbvdrv_get_no_compression(void)
+{
+    return no_zlib;
+}
+
 static void zmbvdrv_note_incomplete(const char *reason)
 {
     log_error(LOG_DEFAULT, "zmbvdrv: recording incomplete: %s", reason);
