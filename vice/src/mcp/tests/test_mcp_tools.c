@@ -10954,6 +10954,8 @@ extern void test_soundmovie_set_counters(int active, int sample_rate, int channe
 extern uint64_t test_zmbv_get_segment_bytes(void);
 extern int test_zmbv_get_overwrite(void);
 extern void test_recording_set_incomplete(int incomplete, const char *reason);
+extern int test_zmbv_get_keyframe_interval(void);
+extern void test_zmbv_reset_keyframe_interval(void);
 extern void vsync_set_warp_mode(int val);
 
 static cJSON *recording_start_request(const char *driver, const char *container,
@@ -11201,6 +11203,41 @@ TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values)
 
     params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_seg3.avi", 0);
     cJSON_AddNumberToObject(params, "segment_bytes", 5000000000.0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* keyframe_interval defaults to 300 and accepts 1 (every frame a keyframe). */
+    test_zmbv_reset_keyframe_interval();
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_keyframe_interval(), 300);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "keyframe_interval")->valuedouble, 300);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf.avi", 1);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_keyframe_interval(), 1);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "keyframe_interval")->valuedouble, 1);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf2.avi", 0);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf3.avi", 0);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 100001);
     response = mcp_tool_recording_start(params);
     cJSON_Delete(params);
     ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
