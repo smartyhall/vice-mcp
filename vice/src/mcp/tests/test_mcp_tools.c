@@ -10988,10 +10988,40 @@ static int response_message_contains(cJSON *response, const char *needle)
 
 TEST(recording_tools_are_advertised)
 {
+    cJSON *response, *tools, *entry, *props = NULL, *prop;
+    int found = 0;
+
     ASSERT_TRUE(tools_list_has_name("vice_recording_capabilities"));
     ASSERT_TRUE(tools_list_has_name("vice_recording_start"));
     ASSERT_TRUE(tools_list_has_name("vice_recording_stop"));
     ASSERT_TRUE(tools_list_has_name("vice_recording_status"));
+
+    response = mcp_tool_tools_list(NULL);
+    ASSERT_NOT_NULL(response);
+    tools = cJSON_GetObjectItem(response, "tools");
+    cJSON_ArrayForEach(entry, tools) {
+        cJSON *name = cJSON_GetObjectItem(entry, "name");
+        if (name != NULL && strcmp(name->valuestring, "vice_recording_start") == 0) {
+            props = cJSON_GetObjectItem(cJSON_GetObjectItem(entry, "inputSchema"), "properties");
+            found = 1;
+        }
+    }
+    ASSERT_TRUE(found);
+    ASSERT_NOT_NULL(props);
+
+    prop = cJSON_GetObjectItem(props, "keyframe_interval");
+    ASSERT_NOT_NULL(prop);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "number");
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "minimum")->valueint, 1);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "default")->valueint, 300);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "maximum")->valueint, 100000);
+
+    prop = cJSON_GetObjectItem(props, "zmbv_no_compression");
+    ASSERT_NOT_NULL(prop);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "boolean");
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(prop, "default")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "x-requires-keyframe-interval")->valueint, 1);
+    cJSON_Delete(response);
 }
 
 TEST(recording_capabilities_lists_native_drivers)
@@ -11006,6 +11036,12 @@ TEST(recording_capabilities_lists_native_drivers)
     ASSERT_TRUE(response_code(response) == 0);
     ASSERT_STR_EQ(cJSON_GetObjectItem(response, "status")->valuestring, "ok");
     ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "native_recording")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response, "zmbv_keyframe_interval_min")->valueint, 1);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response, "zmbv_keyframe_interval_default")->valueint, 300);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response, "zmbv_keyframe_interval_max")->valueint, 100000);
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "zmbv_no_compression_default")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response,
+                "zmbv_no_compression_requires_keyframe_interval")->valueint, 1);
     drivers = cJSON_GetObjectItem(response, "drivers");
     ASSERT_NOT_NULL(drivers);
     ASSERT_TRUE(cJSON_IsArray(drivers));

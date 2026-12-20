@@ -489,17 +489,22 @@ cJSON* mcp_tool_recording_capabilities(cJSON *params)
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "native_recording", 1);
     cJSON_AddBoolToObject(response, "active", screenshot_is_recording());
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_min",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
     cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_default",
                             ZMBV_DEFAULT_KEYFRAME_INTERVAL);
     cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_max",
                             ZMBV_MAX_KEYFRAME_INTERVAL);
+    cJSON_AddBoolToObject(response, "zmbv_no_compression_default", 0);
+    cJSON_AddNumberToObject(response, "zmbv_no_compression_requires_keyframe_interval",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
     {
         cJSON *accel = cJSON_AddObjectToObject(response, "accelerated_recording");
         if (accel != NULL) {
             cJSON_AddBoolToObject(accel, "sound_density_lock", 1);
             cJSON_AddStringToObject(accel, "sound_density_lock_scope",
                 "active movie recording keeps 48 kHz audio density tied to emulated "
-                "time at -speed > 100; normal-speed recording is unchanged");
+                "time at -speed > 100; normal and reduced speeds are unchanged");
             cJSON_AddBoolToObject(accel, "warp_recording_qualified", 0);
             cJSON_AddStringToObject(accel, "warp_note",
                 "warp mode skips movie frames and is not a preservation master");

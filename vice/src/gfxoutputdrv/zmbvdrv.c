@@ -777,9 +777,9 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
     clk_this_video_frame = clk_this_audio_frame = clk_startframe;
     LOG(("zmbvdrv_save start clock: %ld", clk_startframe));
 
-    if (no_zlib) {
-        iflg |= ZMBV_INIT_FLAG_NOZLIB;
-    }
+    /* Rebuild the codec flags for every recording so disabling uncompressed
+     * mode after an earlier recording restores normal zlib compression. */
+    iflg = no_zlib ? ZMBV_INIT_FLAG_NOZLIB : ZMBV_INIT_FLAG_NONE;
     LOG(("zmbvdrv_save using compression level %d", complevel));
 
     zmbvdrv_init_video(screenshot);
