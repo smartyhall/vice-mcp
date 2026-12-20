@@ -63,6 +63,11 @@ void gfxoutput_init_zmbv(int help);
 void zmbvdrv_set_segment_bytes(uint64_t bytes);
 uint64_t zmbvdrv_get_segment_bytes(void);
 
+/* Destination collision policy for the first segment and every rotated
+ * segment. 0 (default) refuses an existing file without touching it. */
+void zmbvdrv_set_overwrite(int enable);
+int zmbvdrv_get_overwrite(void);
+
 /* Completed and active segment metadata for the current/last recording. */
 int zmbvdrv_segment_count(void);
 int zmbvdrv_segment_get(int index, zmbv_recording_segment_t *segment);

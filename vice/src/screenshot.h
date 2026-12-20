@@ -148,6 +148,7 @@ int screenshot_is_recording(void);
 #define SCREENSHOT_RECORDING_EVENT_NAME_LEN 40
 #define SCREENSHOT_RECORDING_EVENT_DETAIL_LEN 160
 #define SCREENSHOT_RECORDING_MAX_EVENTS     128
+#define SCREENSHOT_RECORDING_INCOMPLETE_REASON_LEN 80
 
 typedef struct screenshot_recording_stats_s {
     int active;
@@ -168,6 +169,8 @@ typedef struct screenshot_recording_stats_s {
     double host_elapsed_s;
     uint64_t host_elapsed_ticks;    /* measured: 64-bit monotonic ticks */
     int64_t started_unix_s;
+    int incomplete;                 /* driver reported incomplete result */
+    char incomplete_reason[SCREENSHOT_RECORDING_INCOMPLETE_REASON_LEN];
 } screenshot_recording_stats_t;
 
 typedef struct screenshot_recording_event_s {
@@ -183,6 +186,7 @@ void screenshot_recording_get_stats(screenshot_recording_stats_t *stats);
 int screenshot_recording_event_count(void);
 int screenshot_recording_event_get(int index, screenshot_recording_event_t *event);
 void screenshot_recording_note_event(const char *name, const char *detail);
+void screenshot_recording_note_incomplete(const char *reason);
 void screenshot_recording_note_reset(const char *event_name);
 void screenshot_recording_clock_reset(void);
 void screenshot_recording_note_sync_warning(double behind_ms);

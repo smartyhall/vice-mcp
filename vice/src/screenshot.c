@@ -112,6 +112,11 @@ static uint64_t screenshot_recording_clock_now(void)
 
 uint64_t screenshot_recording_emulated_cycles_now(void)
 {
+    /* During close the session is already invalidated, but drivers still
+     * need the frozen final emulated clock for the last segment endpoint. */
+    if (!recording_session_valid) {
+        return recording_stats.emulated_cycles_now;
+    }
     return screenshot_recording_clock_now();
 }
 
@@ -161,6 +166,18 @@ void screenshot_recording_note_event(const char *name, const char *detail)
     event->host_elapsed_s = screenshot_recording_host_elapsed();
     event->emulated_frames = recording_stats.frames_submitted;
     event->emulated_cycles = screenshot_recording_clock_now();
+}
+
+void screenshot_recording_note_incomplete(const char *reason)
+{
+    /* Drivers may report this from their close callback, after the session
+     * was invalidated, so persist it in the frozen recording statistics. */
+    if (reason == NULL || reason[0] == '\0') {
+        return;
+    }
+    recording_stats.incomplete = 1;
+    snprintf(recording_stats.incomplete_reason,
+             sizeof(recording_stats.incomplete_reason), "%s", reason);
 }
 
 void screenshot_recording_note_reset(const char *event_name)

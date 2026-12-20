@@ -726,6 +726,8 @@ typedef struct test_screenshot_recording_stats_s {
     double host_elapsed_s;
     uint64_t host_elapsed_ticks;
     int64_t started_unix_s;
+    int incomplete;
+    char incomplete_reason[80];
 } test_screenshot_recording_stats_t;
 
 typedef struct test_screenshot_recording_event_s {
@@ -846,6 +848,7 @@ static test_screenshot_recording_event_t test_recording_events[TEST_SCREENSHOT_R
 static int test_recording_event_count = 0;
 static test_soundmovie_stats_t test_soundmovie_stats;
 static uint64_t test_zmbv_segment_bytes = 0;
+static int test_zmbv_overwrite = 0;
 
 void test_recording_reset(void)
 {
@@ -857,6 +860,15 @@ void test_recording_reset(void)
     test_recording_event_count = 0;
     memset(&test_soundmovie_stats, 0, sizeof(test_soundmovie_stats));
     test_zmbv_segment_bytes = 0;
+    test_zmbv_overwrite = 0;
+}
+
+void test_recording_set_incomplete(int incomplete, const char *reason)
+{
+    test_recording_stats.incomplete = incomplete ? 1 : 0;
+    snprintf(test_recording_stats.incomplete_reason,
+             sizeof(test_recording_stats.incomplete_reason), "%s",
+             reason ? reason : "");
 }
 
 void test_recording_set_save_failure(int fail)
@@ -1002,6 +1014,9 @@ void soundmovie_get_stats(test_soundmovie_stats_t *stats)
 /* ZMBV segment metadata stubs for MCP tool tests. */
 void zmbvdrv_set_segment_bytes(uint64_t bytes) { test_zmbv_segment_bytes = bytes; }
 uint64_t zmbvdrv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }
+void zmbvdrv_set_overwrite(int enable) { test_zmbv_overwrite = enable ? 1 : 0; }
+int zmbvdrv_get_overwrite(void) { return test_zmbv_overwrite; }
+int test_zmbv_get_overwrite(void) { return test_zmbv_overwrite; }
 int zmbvdrv_segment_count(void) { return 0; }
 int zmbvdrv_segment_get(int index, void *segment) { (void)index; (void)segment; return -1; }
 uint64_t test_zmbv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }

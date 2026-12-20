@@ -10952,6 +10952,8 @@ extern void test_soundmovie_set_counters(int active, int sample_rate, int channe
                                          uint64_t submitted, uint64_t encoded,
                                          uint64_t encode_calls, int buffer_used, int buffer_size);
 extern uint64_t test_zmbv_get_segment_bytes(void);
+extern int test_zmbv_get_overwrite(void);
+extern void test_recording_set_incomplete(int incomplete, const char *reason);
 extern void vsync_set_warp_mode(int val);
 
 static cJSON *recording_start_request(const char *driver, const char *container,
@@ -11027,6 +11029,72 @@ TEST(recording_capabilities_lists_native_drivers)
     defaults = cJSON_GetObjectItem(response, "current_driver_settings");
     ASSERT_NOT_NULL(defaults);
     cJSON_Delete(response);
+}
+
+TEST(recording_start_propagates_overwrite_policy)
+{
+    cJSON *params, *response;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_ow.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_overwrite(), 0);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_ow.avi", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_overwrite(), 1);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_stop_and_status_report_incomplete_reason)
+{
+    cJSON *params, *response;
+    FILE *f;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    f = fopen("./vice_mcp_recording_inc.avi", "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("stand-in", f);
+    fclose(f);
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_inc.avi", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    cJSON_Delete(response);
+    test_recording_set_incomplete(1, "avi_size_limit_reached");
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "incomplete")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "incomplete_due_to_size_limit")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "incomplete_reason")->valuestring,
+                  "avi_size_limit_reached");
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "incomplete")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "incomplete_due_to_size_limit")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "incomplete_reason")->valuestring,
+                  "avi_size_limit_reached");
+    cJSON_Delete(response);
+
+    remove("./vice_mcp_recording_inc.avi");
+    test_canvas_reset(0);
+    test_recording_reset();
 }
 
 TEST(recording_start_rejects_invalid_requests)
@@ -11924,6 +11992,8 @@ int main(void)
     RUN_TEST(recording_capabilities_lists_native_drivers);
     RUN_TEST(recording_start_rejects_invalid_requests);
     RUN_TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values);
+    RUN_TEST(recording_start_propagates_overwrite_policy);
+    RUN_TEST(recording_stop_and_status_report_incomplete_reason);
     RUN_TEST(recording_start_and_duplicate_start_refused);
     RUN_TEST(recording_start_failure_reports_error);
     RUN_TEST(recording_start_detects_driver_that_stopped_silently);
