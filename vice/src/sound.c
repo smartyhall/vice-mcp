@@ -1081,9 +1081,10 @@ static int sid_init(void)
         speed_factor = 100;
     }
 
-    /* Recording captures the emulated audio timeline: host acceleration must
-     * not scale the number of samples generated per emulated second. */
-    if (recording_density_lock) {
+    /* Recording captures the emulated audio timeline: host acceleration above
+     * 100% must not scale the number of samples generated per emulated second.
+     * Reduced emulation speeds keep their normal sample-rate adjustment. */
+    if (recording_density_lock && speed_percent > 100) {
         speed_factor = 100;
     }
 

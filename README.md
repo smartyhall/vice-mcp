@@ -979,6 +979,14 @@ settings and machine timing. No parameters. Reply: `native_recording`,
 and `raw`). `FFMPEG` encodes with an external `ffmpeg` executable and is not
 lossless by construction.
 
+The reply also includes `accelerated_recording` (`sound_density_lock`,
+`sound_density_lock_scope`, `warp_recording_qualified` and `warp_note`).
+During an active recording, a configured emulation speed above 100% keeps
+48 kHz audio sample density tied to emulated time. Normal (100%) and reduced
+(below 100%) speeds keep their ordinary audio timing behavior, and stopping
+the recording restores the configured speed's normal behavior. Warp mode
+still skips movie frames and is not a preservation master.
+
 #### `vice.recording.start`
 Start recording to an explicit output file. One recording can be active at a
 time. The output directory must exist, and an existing file is refused unless
