@@ -556,6 +556,7 @@ cJSON* mcp_tool_tools_list(cJSON *params)
                 cJSON_AddNumberToObject(prop, "x-requires-keyframe-interval", 1);
             }
             cJSON_AddItemToObject(props, "zmbv_no_compression", prop);
+            mcp_add_display_prop(props);
             required = cJSON_CreateArray();
             cJSON_AddItemToArray(required, cJSON_CreateString("path"));
             schema = mcp_schema_object(props, required);
