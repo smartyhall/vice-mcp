@@ -1011,11 +1011,15 @@ tool.
 | `overwrite` | boolean | | Replace an existing output file (default: false) |
 | `keyframe_interval` | number | | ZMBV AVI only: maximum frames between keyframes (min 1, default 300, max 100000; 1 makes every frame a keyframe) |
 | `zmbv_no_compression` | boolean | | ZMBV AVI only: store keyframes without zlib compression (default false; requires `keyframe_interval: 1`) |
+| `display` | string | | Display to capture: `vicii` (default main display) or `vdc` (x128 only); see `machine.available_displays` in capabilities |
 
-Reply: `status` (`recording`), `active`, `driver`, `path`, `container`,
-`video_codec`, `video_codec_name`, `audio_codec`, `audio_codec_name`,
-`lossless`, `warp_mode_at_start`, `started_unix_s`, `emulated_cycles_start`,
-`machine`, and `warning` when warp mode is already active. Errors: -32602 for
+Reply: `status` (`recording`), `active`, `driver`, `path`, `display`,
+`canvas_number`, `container`, `video_codec`, `video_codec_name`,
+`audio_codec`, `audio_codec_name`, `lossless`, `warp_mode_at_start`,
+`started_unix_s`, `emulated_cycles_start`, `machine`, and `warning` when
+warp mode is already active. `machine` includes `display`,
+`canvas_number` and `available_displays` (id, canvas number, default flag and
+resolution for each display). Errors: -32602 for
 missing/invalid arguments, unsupported driver/container/codec, missing
 directory or existing file; -32005 when a recording is already active or the
 driver fails to start.
@@ -1023,7 +1027,8 @@ driver fails to start.
 #### `vice.recording.stop`
 Stop and finalize the active recording (close codecs, write the container
 trailer and release the audio stream). No parameters. Reply: `status`
-(`stopped`), `active`, `driver`, `path`, `bytes`, `frames_submitted`,
+(`stopped`), `active`, `driver`, `path`, `display`, `canvas_number`, `bytes`,
+`frames_submitted`,
 `frames_recorded`, `frames_skipped_warp`, `frames_failed`,
 `emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete`,
 `incomplete_reason`, `incomplete_due_to_warp`,
@@ -1048,8 +1053,10 @@ returns zero (for example the FFMPEG executable when its input fails) is
 reported as an error, and changed driver resources are restored.
 
 #### `vice.recording.status`
-Return recording state and diagnostics. No parameters. Reply groups values by
-how they were obtained:
+Return recording state and diagnostics. No parameters. The top-level reply
+includes `display`, `canvas_number` and `machine` (with the same selected
+display fields as start/stop), plus the measured, calculated, estimated and
+unavailable groups. Reply groups values by how they were obtained:
 
 * `measured`: `host_elapsed_s`, `emulated_cycles_start`,
   `emulated_cycles_now`, `emulated_cycles_elapsed` (monotonic across machine

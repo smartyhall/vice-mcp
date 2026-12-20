@@ -11330,8 +11330,31 @@ TEST(recording_start_selects_c128_display)
     ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 1), "id")->valuestring, "vdc");
     ASSERT_INT_EQ((int)cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 1), "canvas_number")->valuedouble, 0);
     cJSON_Delete(response);
-    response = mcp_tool_recording_stop(NULL);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 1);
     cJSON_Delete(response);
+
+    {
+        FILE *f = fopen("./vice_mcp_recording_disp.avi", "wb");
+        ASSERT_NOT_NULL(f);
+        fputs("stand-in", f);
+        fclose(f);
+    }
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 1);
+    cJSON_Delete(response);
+    remove("./vice_mcp_recording_disp.avi");
 
     /* Explicit VDC selection captures canvas 0 and reports it.  Stop checks
      * that the output file exists, so create a small stand-in file. */
@@ -11351,9 +11374,23 @@ TEST(recording_start_selects_c128_display)
     machine = cJSON_GetObjectItem(response, "machine");
     ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
     cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+
     response = mcp_tool_recording_stop(NULL);
     ASSERT_INT_EQ(response_code(response), 0);
-    ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetObjectItem(response, "machine"), "display")->valuestring, "vdc");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 0);
     cJSON_Delete(response);
     remove("./vice_mcp_recording_disp.avi");
 

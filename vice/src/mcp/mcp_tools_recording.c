@@ -1093,6 +1093,8 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     char path[SCREENSHOT_RECORDING_PATH_LEN];
     char msg[1200];
     uint64_t cycles_elapsed;
+    const char *display;
+    int canvas_number;
 
     (void)params;
     log_message(mcp_tools_log, "Handling vice.recording.stop");
@@ -1133,6 +1135,10 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     cJSON_AddBoolToObject(response, "active", 0);
     cJSON_AddStringToObject(response, "driver", stats.driver);
     cJSON_AddStringToObject(response, "path", path);
+    display = recording_current_display();
+    canvas_number = recording_canvas_for_display(display);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddNumberToObject(response, "bytes", (double)file_size);
     cJSON_AddNumberToObject(response, "frames_submitted", (double)stats.frames_submitted);
     cJSON_AddNumberToObject(response, "frames_recorded", (double)stats.frames_recorded);
@@ -1169,6 +1175,8 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     int sample_rate = 0;
     int channels = 0;
     unsigned int width = 0, height = 0;
+    const char *display;
+    int canvas_number;
 
     (void)params;
     screenshot_recording_get_stats(&stats);
@@ -1185,7 +1193,9 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     if (cps > 0 && sample_rate > 0) {
         expected_samples = (uint64_t)(((double)cycles_elapsed * (double)sample_rate) / (double)cps);
     }
-    canvas = machine_video_canvas_get((unsigned int)recording_canvas_for_display(recording_current_display()));
+    display = recording_current_display();
+    canvas_number = recording_canvas_for_display(display);
+    canvas = machine_video_canvas_get((unsigned int)canvas_number);
     if (canvas != NULL && canvas->draw_buffer != NULL) {
         width = canvas->draw_buffer->canvas_physical_width;
         height = canvas->draw_buffer->canvas_physical_height;
@@ -1199,6 +1209,8 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     }
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "active", stats.active ? 1 : 0);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddBoolToObject(response, "warp_mode", stats.warp_mode ? 1 : 0);
     cJSON_AddBoolToObject(response, "warp_mode_at_start", stats.warp_mode_at_start ? 1 : 0);
     recording_add_incomplete_info(response, &stats);
@@ -1297,6 +1309,7 @@ cJSON* mcp_tool_recording_status(cJSON *params)
         "encoded timestamps and final container duration must be measured from the output file (ffprobe)");
     cJSON_AddItemToObject(response, "unavailable", unavailable);
 
+    recording_add_machine_info(response);
     recording_add_events(response);
     if (recording_str_ieq(stats.driver, "ZMBV")) {
         recording_add_segments(response);
