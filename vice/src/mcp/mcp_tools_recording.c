@@ -447,6 +447,38 @@ static uint64_t recording_cycles_elapsed(const screenshot_recording_stats_t *sta
     return 0;
 }
 
+static const char *recording_incomplete_reason(const screenshot_recording_stats_t *stats)
+{
+    if (stats->incomplete && stats->incomplete_reason[0] != '\0') {
+        return stats->incomplete_reason;
+    }
+    if (stats->frames_skipped_warp > 0) {
+        return "warp_skipped_frames";
+    }
+    if (stats->frames_failed > 0) {
+        return "frames_failed";
+    }
+    return NULL;
+}
+
+static void recording_add_incomplete_info(cJSON *response,
+                                          const screenshot_recording_stats_t *stats)
+{
+    const char *reason = recording_incomplete_reason(stats);
+
+    cJSON_AddBoolToObject(response, "incomplete", reason != NULL ? 1 : 0);
+    if (reason != NULL) {
+        cJSON_AddStringToObject(response, "incomplete_reason", reason);
+    } else {
+        cJSON_AddNullToObject(response, "incomplete_reason");
+    }
+    cJSON_AddBoolToObject(response, "incomplete_due_to_warp",
+                          stats->frames_skipped_warp > 0 ? 1 : 0);
+    cJSON_AddBoolToObject(response, "incomplete_due_to_size_limit",
+                          (reason != NULL &&
+                           strcmp(reason, "avi_size_limit_reached") == 0) ? 1 : 0);
+}
+
 /* Validate that the parent directory of path exists and path itself is usable.
  * Returns 0 on success, -1 with an error message in err on failure. */
 static int recording_validate_path(const char *path, int overwrite, char *err, size_t err_size)
@@ -544,17 +576,22 @@ cJSON* mcp_tool_recording_capabilities(cJSON *params)
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "native_recording", 1);
     cJSON_AddBoolToObject(response, "active", screenshot_is_recording());
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_min",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
     cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_default",
                             ZMBV_DEFAULT_KEYFRAME_INTERVAL);
     cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_max",
                             ZMBV_MAX_KEYFRAME_INTERVAL);
+    cJSON_AddBoolToObject(response, "zmbv_no_compression_default", 0);
+    cJSON_AddNumberToObject(response, "zmbv_no_compression_requires_keyframe_interval",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
     {
         cJSON *accel = cJSON_AddObjectToObject(response, "accelerated_recording");
         if (accel != NULL) {
             cJSON_AddBoolToObject(accel, "sound_density_lock", 1);
             cJSON_AddStringToObject(accel, "sound_density_lock_scope",
                 "active movie recording keeps 48 kHz audio density tied to emulated "
-                "time at -speed > 100; normal-speed recording is unchanged");
+                "time at -speed > 100; normal and reduced speeds are unchanged");
             cJSON_AddBoolToObject(accel, "warp_recording_qualified", 0);
             cJSON_AddStringToObject(accel, "warp_note",
                 "warp mode skips movie frames and is not a preservation master");
@@ -897,6 +934,7 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     }
     if (recording_str_ieq(drv->name, "ZMBV")) {
         zmbvdrv_set_segment_bytes(segment_bytes);
+        zmbvdrv_set_overwrite(overwrite);
         zmbvdrv_set_keyframe_interval(keyframe_interval);
         zmbvdrv_set_no_compression(zmbv_no_compression);
     }
@@ -1055,6 +1093,8 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     char path[SCREENSHOT_RECORDING_PATH_LEN];
     char msg[1200];
     uint64_t cycles_elapsed;
+    const char *display;
+    int canvas_number;
 
     (void)params;
     log_message(mcp_tools_log, "Handling vice.recording.stop");
@@ -1095,6 +1135,10 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     cJSON_AddBoolToObject(response, "active", 0);
     cJSON_AddStringToObject(response, "driver", stats.driver);
     cJSON_AddStringToObject(response, "path", path);
+    display = recording_current_display();
+    canvas_number = recording_canvas_for_display(display);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddNumberToObject(response, "bytes", (double)file_size);
     cJSON_AddNumberToObject(response, "frames_submitted", (double)stats.frames_submitted);
     cJSON_AddNumberToObject(response, "frames_recorded", (double)stats.frames_recorded);
@@ -1103,7 +1147,7 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     cJSON_AddNumberToObject(response, "emulated_cycles_elapsed", (double)cycles_elapsed);
     cJSON_AddNumberToObject(response, "host_elapsed_s", stats.host_elapsed_s);
     cJSON_AddNumberToObject(response, "host_elapsed_ticks", (double)stats.host_elapsed_ticks);
-    cJSON_AddBoolToObject(response, "incomplete_due_to_warp", stats.frames_skipped_warp > 0 ? 1 : 0);
+    recording_add_incomplete_info(response, &stats);
     recording_add_machine_info(response);
     if (recording_str_ieq(stats.driver, "ZMBV")) {
         recording_add_segments(response);
@@ -1131,6 +1175,8 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     int sample_rate = 0;
     int channels = 0;
     unsigned int width = 0, height = 0;
+    const char *display;
+    int canvas_number;
 
     (void)params;
     screenshot_recording_get_stats(&stats);
@@ -1147,7 +1193,9 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     if (cps > 0 && sample_rate > 0) {
         expected_samples = (uint64_t)(((double)cycles_elapsed * (double)sample_rate) / (double)cps);
     }
-    canvas = machine_video_canvas_get((unsigned int)recording_canvas_for_display(recording_current_display()));
+    display = recording_current_display();
+    canvas_number = recording_canvas_for_display(display);
+    canvas = machine_video_canvas_get((unsigned int)canvas_number);
     if (canvas != NULL && canvas->draw_buffer != NULL) {
         width = canvas->draw_buffer->canvas_physical_width;
         height = canvas->draw_buffer->canvas_physical_height;
@@ -1161,8 +1209,11 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     }
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "active", stats.active ? 1 : 0);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddBoolToObject(response, "warp_mode", stats.warp_mode ? 1 : 0);
     cJSON_AddBoolToObject(response, "warp_mode_at_start", stats.warp_mode_at_start ? 1 : 0);
+    recording_add_incomplete_info(response, &stats);
     if (stats.driver[0] != '\0') {
         cJSON_AddStringToObject(response, "driver", stats.driver);
         cJSON_AddStringToObject(response, "path", stats.filename);
@@ -1258,6 +1309,7 @@ cJSON* mcp_tool_recording_status(cJSON *params)
         "encoded timestamps and final container duration must be measured from the output file (ffprobe)");
     cJSON_AddItemToObject(response, "unavailable", unavailable);
 
+    recording_add_machine_info(response);
     recording_add_events(response);
     if (recording_str_ieq(stats.driver, "ZMBV")) {
         recording_add_segments(response);

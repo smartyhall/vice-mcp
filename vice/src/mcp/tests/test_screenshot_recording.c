@@ -260,6 +260,7 @@ int machine_screenshot(struct screenshot_s *screenshot, struct video_canvas_s *c
 static int fake_save_calls;
 static int fake_close_calls;
 static int fake_record_calls;
+static uint64_t fake_close_cycles;
 static char fake_current_path[512];
 static char fake_save_filename[512];
 
@@ -283,6 +284,7 @@ static int fake_close(struct screenshot_s *screenshot)
     FILE *f;
     (void)screenshot;
     fake_close_calls++;
+    fake_close_cycles = screenshot_recording_emulated_cycles_now();
     f = fopen(fake_current_path, "ab");
     if (f != NULL) {
         fputs("END", f);
@@ -363,6 +365,7 @@ static void reset_state(void)
     fake_save_calls = 0;
     fake_close_calls = 0;
     fake_record_calls = 0;
+    fake_close_cycles = 0;
     fake_current_path[0] = '\0';
     fake_save_filename[0] = '\0';
     test_warp_mode = 0;
@@ -503,6 +506,31 @@ static void test_clock_accounting_across_repeated_resets(void)
     reset_state();
 }
 
+static void test_final_emulated_clock_survives_session_close(void)
+{
+    screenshot_recording_stats_t stats;
+
+    reset_state();
+    maincpu_clk = 1000;
+    CHECK(screenshot_save("ZMBV", test_master, (struct video_canvas_s *)&test_canvas_storage) == 0);
+    CHECK(screenshot_record() == 0);
+    maincpu_clk = 5000;
+    screenshot_stop_recording();
+    /* The driver close callback must see the frozen final clock, not the
+     * session start, so the last segment endpoint is correct. */
+    CHECK(fake_close_cycles == 5000);
+    screenshot_recording_get_stats(&stats);
+    CHECK(stats.emulated_cycles_now == 5000);
+    CHECK(screenshot_recording_emulated_cycles_now() == 5000);
+
+    /* Driver-reported incompleteness survives stop for status queries. */
+    screenshot_recording_note_incomplete("avi_size_limit_reached");
+    screenshot_recording_get_stats(&stats);
+    CHECK(stats.incomplete == 1);
+    CHECK(strcmp(stats.incomplete_reason, "avi_size_limit_reached") == 0);
+    reset_state();
+}
+
 static void test_host_clock_crosses_32bit_boundary_monotonic(void)
 {
     screenshot_recording_stats_t stats;
@@ -540,6 +568,7 @@ int main(void)
     test_reopen_uses_stable_arguments();
     test_prepare_reopen_keeps_master();
     test_clock_accounting_across_repeated_resets();
+    test_final_emulated_clock_survives_session_close();
     test_host_clock_crosses_32bit_boundary_monotonic();
 
     printf("Checks: %d, Failures: %d\n", test_checks, test_failures);

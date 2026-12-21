@@ -132,6 +132,7 @@ static double video_framerate = 50.125f; /* initialized by zmbvdrv_init_video */
  * after a complete video frame, so frame and audio sample ranges remain
  * contiguous across segments. */
 static uint64_t segment_limit_bytes = ZMBV_DEFAULT_SEGMENT_BYTES;
+static int overwrite_existing = 0;
 static int segment_count_value;
 static int segment_active_index = -1;
 static zmbv_recording_segment_t segment_records[ZMBV_MAX_SEGMENTS];
@@ -164,6 +165,16 @@ uint64_t zmbvdrv_get_segment_bytes(void)
     return segment_limit_bytes;
 }
 
+void zmbvdrv_set_overwrite(int enable)
+{
+    overwrite_existing = enable ? 1 : 0;
+}
+
+int zmbvdrv_get_overwrite(void)
+{
+    return overwrite_existing;
+}
+
 void zmbvdrv_set_keyframe_interval(int frames)
 {
     if (frames < ZMBV_MIN_KEYFRAME_INTERVAL) {
@@ -188,6 +199,21 @@ void zmbvdrv_set_no_compression(int enable)
 int zmbvdrv_get_no_compression(void)
 {
     return no_zlib;
+}
+
+static void zmbvdrv_note_incomplete(const char *reason)
+{
+    log_error(LOG_DEFAULT, "zmbvdrv: recording incomplete: %s", reason);
+    screenshot_recording_note_incomplete(reason);
+}
+
+static void zmbvdrv_note_write_failure(void)
+{
+    if (zavi != NULL && zmbv_avi_size_limit_reached(zavi)) {
+        zmbvdrv_note_incomplete("avi_size_limit_reached");
+    } else {
+        zmbvdrv_note_incomplete("avi_write_failed");
+    }
 }
 
 int zmbvdrv_segment_count(void)
@@ -258,6 +284,9 @@ static int zmbvdrv_segment_finalize_current(int reason)
         return -1;
     }
     record = &segment_records[segment_active_index];
+    if (record->closed) {
+        return 0;
+    }
     record->emulated_cycles_end = screenshot_recording_emulated_cycles_now();
     record->host_end_ticks = zmbvdrv_host_ticks_now();
     if (zavi != NULL) {
@@ -276,28 +305,45 @@ static int zmbvdrv_segment_rotate(void)
 {
     char next_path[ZMBV_SEGMENT_PATH_LEN];
     int next_index;
+    size_t existing_size = 0;
+    unsigned int existing_isdir = 0;
 
-    if (zmbvdrv_segment_finalize_current(1) != 0) {
-        log_error(LOG_DEFAULT, "zmbvdrv: failed to finalize AVI segment at size threshold");
-        return -1;
-    }
     next_index = segment_count_value;
     if (next_index >= ZMBV_MAX_SEGMENTS) {
-        log_error(LOG_DEFAULT, "zmbvdrv: maximum AVI segment count %d reached", ZMBV_MAX_SEGMENTS);
+        zmbvdrv_note_incomplete("segment_limit_reached");
         return -1;
     }
     if (zmbvdrv_segment_path(next_index, next_path, sizeof(next_path)) < 0) {
-        log_error(LOG_DEFAULT, "zmbvdrv: next AVI segment path is too long");
+        zmbvdrv_note_incomplete("segment_path_too_long");
         return -1;
     }
-    zavi = zmbv_avi_start(next_path, video_width, video_height, video_framerate, audio_freq);
+    /* Check the destination before closing the active segment, so a refused
+     * collision leaves both the existing file and the current segment intact
+     * until the recorder stops and finalizes its valid prefix. */
+    if (!overwrite_existing &&
+        archdep_stat(next_path, &existing_size, &existing_isdir) == 0) {
+        zmbvdrv_note_incomplete("segment_destination_exists");
+        return -1;
+    }
+    if (zmbvdrv_segment_finalize_current(1) != 0) {
+        zmbvdrv_note_incomplete("segment_finalize_failed");
+        return -1;
+    }
+    zavi = zmbv_avi_start(next_path, video_width, video_height,
+                          video_framerate, audio_freq, overwrite_existing);
     if (zavi == NULL) {
-        log_error(LOG_DEFAULT, "zmbvdrv: cannot create AVI segment %s", next_path);
+        if (!overwrite_existing &&
+            archdep_stat(next_path, &existing_size, &existing_isdir) == 0) {
+            zmbvdrv_note_incomplete("segment_destination_exists");
+        } else {
+            zmbvdrv_note_incomplete("segment_create_failed");
+        }
         return -1;
     }
     if (zmbvdrv_segment_begin(next_index, next_path) < 0) {
         zmbv_avi_stop(zavi);
         zavi = NULL;
+        zmbvdrv_note_incomplete("segment_metadata_failed");
         return -1;
     }
     /* The first frame of a new AVI must be a keyframe. */
@@ -544,6 +590,7 @@ static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
         written_bytes = (uint64_t)audio_in->used * 4;
         if (zmbv_avi_write_chunk_audio(zavi, &cur_audio[0], audio_in->used * 4) < 0) {
             LOG(("FATAL: can't write audio frame for screen #%d", frameno));
+            zmbvdrv_note_write_failure();
             ret = -1;
         }
 #else
@@ -559,6 +606,7 @@ static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
         written_bytes = (uint64_t)audio_in->used * 2;
         if (zmbv_avi_write_chunk_audio(zavi, &audio_in->buffer[0], audio_in->used * 2) < 0) {
             LOG(("FATAL: can't write audio frame for screen #%d", frameno));
+            zmbvdrv_note_write_failure();
             ret = -1;
         }
     } else {
@@ -729,14 +777,15 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
     clk_this_video_frame = clk_this_audio_frame = clk_startframe;
     LOG(("zmbvdrv_save start clock: %ld", clk_startframe));
 
-    if (no_zlib) {
-        iflg |= ZMBV_INIT_FLAG_NOZLIB;
-    }
+    /* Rebuild the codec flags for every recording so disabling uncompressed
+     * mode after an earlier recording restores normal zlib compression. */
+    iflg = no_zlib ? ZMBV_INIT_FLAG_NOZLIB : ZMBV_INIT_FLAG_NONE;
     LOG(("zmbvdrv_save using compression level %d", complevel));
 
     zmbvdrv_init_video(screenshot);
 
-    zavi = zmbv_avi_start(filename, video_width, video_height, video_framerate, audio_freq);
+    zavi = zmbv_avi_start(filename, video_width, video_height,
+                          video_framerate, audio_freq, overwrite_existing);
     if (zavi == NULL) {
         LOG(("FATAL: can't create output file!"));
         return -1;
@@ -806,10 +855,12 @@ static int zmbvdrv_close(screenshot_t *screenshot)
 
     if (segment_active_index >= 0) {
         if (zmbvdrv_segment_finalize_current(0) != 0) {
-            log_error(LOG_DEFAULT, "zmbvdrv: failed to finalize the active AVI segment");
+            zmbvdrv_note_incomplete("avi_finalize_failed");
         }
     } else if (zavi != NULL) {
-        zmbv_avi_stop(zavi);
+        if (zmbv_avi_stop(zavi) != 0) {
+            zmbvdrv_note_incomplete("avi_finalize_failed");
+        }
         zavi = NULL;
     }
 
@@ -880,6 +931,7 @@ static int zmbvdrv_record(screenshot_t *screenshot)
     /* write avi chunk */
     if (zmbv_avi_write_chunk_video(zavi, video_work_buffer, written) < 0) {
         LOG(("FATAL: can't write compressed frame for screen #%d", frameno));
+        zmbvdrv_note_write_failure();
         goto quit;
     }
     if (segment_active_index >= 0 && segment_active_index < segment_count_value) {

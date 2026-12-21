@@ -979,11 +979,28 @@ settings and machine timing. No parameters. Reply: `native_recording`,
 and `raw`). `FFMPEG` encodes with an external `ffmpeg` executable and is not
 lossless by construction.
 
+The reply also includes `zmbv_keyframe_interval_min` (1),
+`zmbv_keyframe_interval_default` (300), `zmbv_keyframe_interval_max`
+(100000), `zmbv_no_compression_default` (false) and
+`zmbv_no_compression_requires_keyframe_interval` (1), plus
+`accelerated_recording` (`sound_density_lock`, `sound_density_lock_scope`,
+`warp_recording_qualified` and `warp_note`).
+During an active recording, a configured emulation speed above 100% keeps
+48 kHz audio sample density tied to emulated time. Normal (100%) and reduced
+(below 100%) speeds keep their ordinary audio timing behavior, and stopping
+the recording restores the configured speed's normal behavior. Warp mode
+still skips movie frames and is not a preservation master.
+
 #### `vice.recording.start`
 Start recording to an explicit output file. One recording can be active at a
 time. The output directory must exist, and an existing file is refused unless
-`overwrite: true` is passed; a failed start restores driver settings it
-changed. Runs on the emulator thread, like every other MCP tool.
+`overwrite: true` is passed. The same collision policy applies to every
+rotated ZMBV segment: without `overwrite`, an existing segment destination is
+refused without truncating or changing it, including collisions found after
+recording started (the active recording then stops and reports
+`incomplete_reason: "segment_destination_exists"`). A failed start restores
+driver settings it changed. Runs on the emulator thread, like every other MCP
+tool.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Output file path; parent directory must exist |
@@ -992,11 +1009,17 @@ changed. Runs on the emulator thread, like every other MCP tool.
 | `video_codec` | string \| number | | Video codec name or id from the selected container |
 | `audio_codec` | string \| number | | Audio codec name or id from the selected container |
 | `overwrite` | boolean | | Replace an existing output file (default: false) |
+| `keyframe_interval` | number | | ZMBV AVI only: maximum frames between keyframes (min 1, default 300, max 100000; 1 makes every frame a keyframe) |
+| `zmbv_no_compression` | boolean | | ZMBV AVI only: store keyframes without zlib compression (default false; requires `keyframe_interval: 1`) |
+| `display` | string | | Display to capture: `vicii` (default main display) or `vdc` (x128 only); see `machine.available_displays` in capabilities |
 
-Reply: `status` (`recording`), `active`, `driver`, `path`, `container`,
-`video_codec`, `video_codec_name`, `audio_codec`, `audio_codec_name`,
-`lossless`, `warp_mode_at_start`, `started_unix_s`, `emulated_cycles_start`,
-`machine`, and `warning` when warp mode is already active. Errors: -32602 for
+Reply: `status` (`recording`), `active`, `driver`, `path`, `display`,
+`canvas_number`, `container`, `video_codec`, `video_codec_name`,
+`audio_codec`, `audio_codec_name`, `lossless`, `warp_mode_at_start`,
+`started_unix_s`, `emulated_cycles_start`, `machine`, and `warning` when
+warp mode is already active. `machine` includes `display`,
+`canvas_number` and `available_displays` (id, canvas number, default flag and
+resolution for each display). Errors: -32602 for
 missing/invalid arguments, unsupported driver/container/codec, missing
 directory or existing file; -32005 when a recording is already active or the
 driver fails to start.
@@ -1004,13 +1027,25 @@ driver fails to start.
 #### `vice.recording.stop`
 Stop and finalize the active recording (close codecs, write the container
 trailer and release the audio stream). No parameters. Reply: `status`
-(`stopped`), `active`, `driver`, `path`, `bytes`, `frames_submitted`,
+(`stopped`), `active`, `driver`, `path`, `display`, `canvas_number`, `bytes`,
+`frames_submitted`,
 `frames_recorded`, `frames_skipped_warp`, `frames_failed`,
-`emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete_due_to_warp` and
-`machine`. Returns -32005 when no recording is active, or when the stopped
-recording left no file or an empty file (the message includes the frame
-counters). Calling stop from the GUI/another path while recording is also
-safe; the state is cleared before the driver closes.
+`emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete`,
+`incomplete_reason`, `incomplete_due_to_warp`,
+`incomplete_due_to_size_limit` and `machine`. Returns -32005 when no
+recording is active, or when the stopped recording left no file or an empty
+file (the message includes the frame counters). Calling stop from the GUI or
+another path while recording is safe; the state is cleared before the driver
+closes. The final ZMBV segment endpoint uses the frozen final emulated clock,
+so single-segment and multi-segment recordings report monotonic cycle/time
+ranges.
+
+When a ZMBV AVI reaches the hard 32-bit RIFF limit with `segment_bytes: 0`,
+the refused chunk is not written and the valid prefix is finalized with a
+correct header and index. The reply reports `incomplete: true`, an
+`incomplete_reason` (`avi_size_limit_reached`), and
+`incomplete_due_to_size_limit: true`; this is separate from a real write
+failure, which cannot be finalized safely.
 
 The start reply only reports `active: true` when the driver is still recording
 after `screenshot_save()` returns; a driver that stops the recording and
@@ -1018,8 +1053,10 @@ returns zero (for example the FFMPEG executable when its input fails) is
 reported as an error, and changed driver resources are restored.
 
 #### `vice.recording.status`
-Return recording state and diagnostics. No parameters. Reply groups values by
-how they were obtained:
+Return recording state and diagnostics. No parameters. The top-level reply
+includes `display`, `canvas_number` and `machine` (with the same selected
+display fields as start/stop), plus the measured, calculated, estimated and
+unavailable groups. Reply groups values by how they were obtained:
 
 * `measured`: `host_elapsed_s`, `emulated_cycles_start`,
   `emulated_cycles_now`, `emulated_cycles_elapsed` (monotonic across machine

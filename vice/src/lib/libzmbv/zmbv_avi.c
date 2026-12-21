@@ -79,10 +79,11 @@ struct zmbv_avi_s {
   uint32_t audiowritten;
   uint32_t audiorate; // 44100?
   int was_file_error;
+  int size_limit_reached;
 };
 
 
-zmbv_avi_t zmbv_avi_start (const char *fname, int width, int height, double fps, int audiorate) {
+zmbv_avi_t zmbv_avi_start (const char *fname, int width, int height, double fps, int audiorate, int overwrite) {
   if (fname != NULL && fname[0] && width > 0 && height > 0 && width <= 16384 && height <= 16384 && fps > 0 && fps <= 100) {
     zmbv_avi_t zavi = malloc(sizeof(*zavi));
     if (zavi == NULL) return NULL;
@@ -92,8 +93,12 @@ zmbv_avi_t zmbv_avi_start (const char *fname, int width, int height, double fps,
     zavi->indexused = 8;
     zavi->index = malloc(zavi->indexsize);
     if (zavi->index == NULL) goto error;
-    zavi->fd = open(fname, O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_BINARY, 0644);
-    if (zavi->fd < 0) goto error;
+    {
+      int open_flags = O_WRONLY|O_CREAT|O_CLOEXEC|O_BINARY|
+                       (overwrite ? O_TRUNC : O_EXCL);
+      zavi->fd = open(fname, open_flags, 0644);
+      if (zavi->fd < 0) goto error;
+    }
     zavi->width = width;
     zavi->height = height;
     zavi->fps = fps;
@@ -258,6 +263,14 @@ quit:
   return res;
 }
 
+int zmbv_avi_size_limit_reached (zmbv_avi_t zavi) {
+  return zavi != NULL ? zavi->size_limit_reached : 0;
+}
+
+int zmbv_avi_file_error (zmbv_avi_t zavi) {
+  return zavi != NULL ? zavi->was_file_error : 0;
+}
+
 uint64_t zmbv_avi_size (zmbv_avi_t zavi) {
   if (zavi == NULL) return 0;
   return (uint64_t)AVI_HEADER_SIZE + (uint64_t)zavi->written + (uint64_t)zavi->indexused;
@@ -279,7 +292,8 @@ uint32_t zmbv_avi_frames (zmbv_avi_t zavi) {
 
 
 int zmbv_avi_write_chunk (zmbv_avi_t zavi, const char tag[4], uint32_t size, const void *data, uint32_t flags) {
-  if (zavi != NULL && zavi->fd >= 0 && !zavi->was_file_error && (size == 0 || data != NULL)) {
+  if (zavi != NULL && zavi->fd >= 0 && !zavi->was_file_error &&
+      !zavi->size_limit_reached && (size == 0 || data != NULL)) {
     uint8_t chunk[8];
     uint8_t *index;
     uint32_t pos, writesize, d;
@@ -295,7 +309,10 @@ int zmbv_avi_write_chunk (zmbv_avi_t zavi, const char tag[4], uint32_t size, con
      * wrapped header would corrupt the preservation master. */
     if ((uint64_t)zavi->written + (uint64_t)writesize + 8 +
         (uint64_t)zavi->indexused + 16 + AVI_HEADER_SIZE > ZMBV_AVI_MAX_FILE_BYTES) {
-      goto error;
+      /* A bounds refusal is not a disk failure: keep the already written
+       * chunks intact so zmbv_avi_stop() can finalize the valid prefix. */
+      zavi->size_limit_reached = 1;
+      return -1;
     }
     // write the actual data
     if (write(zavi->fd, chunk, 8) != 8) goto error;
@@ -336,7 +353,8 @@ error:
 
 int zmbv_avi_write_chunk_video (zmbv_avi_t zavi, const void *framedata, int size) {
   int res = -1;
-  if (zavi != NULL && zavi->fd >= 0 && !zavi->was_file_error && size > 1 && framedata != NULL) {
+  if (zavi != NULL && zavi->fd >= 0 && !zavi->was_file_error &&
+      !zavi->size_limit_reached && size > 1 && framedata != NULL) {
     uint8_t b;
     memcpy(&b, framedata, 1);
     res = zmbv_avi_write_chunk(zavi, "00dc", size, framedata, (b&0x01 ? 0x10 : 0));
@@ -347,7 +365,8 @@ int zmbv_avi_write_chunk_video (zmbv_avi_t zavi, const void *framedata, int size
 
 
 int zmbv_avi_write_chunk_audio (zmbv_avi_t zavi, const void *data, int size) {
-  if (zavi != NULL && zavi->fd >= 0 && !zavi->was_file_error && (size == 0 || data != NULL)) {
+  if (zavi != NULL && zavi->fd >= 0 && !zavi->was_file_error &&
+      !zavi->size_limit_reached && (size == 0 || data != NULL)) {
     if (size < 0) return -1;
     if (size == 0) return 0;
     //int res = zmbv_avi_write_chunk(zavi, "01wb", zavi->audioused*4, zavi->audiobuf, 0);
