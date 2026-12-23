@@ -724,13 +724,17 @@ typedef struct test_screenshot_recording_stats_s {
     uint64_t sync_warnings;
     double max_sync_behind_ms;
     double host_elapsed_s;
+    uint64_t host_elapsed_ticks;
     int64_t started_unix_s;
+    int incomplete;
+    char incomplete_reason[80];
 } test_screenshot_recording_stats_t;
 
 typedef struct test_screenshot_recording_event_s {
     char name[TEST_SCREENSHOT_RECORDING_EVENT_NAME_LEN];
     char detail[TEST_SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
     double host_elapsed_s;
+    uint64_t host_elapsed_ticks;
     uint64_t emulated_frames;
     uint64_t emulated_cycles;
 } test_screenshot_recording_event_t;
@@ -843,6 +847,8 @@ static test_screenshot_recording_stats_t test_recording_stats;
 static test_screenshot_recording_event_t test_recording_events[TEST_SCREENSHOT_RECORDING_MAX_EVENTS];
 static int test_recording_event_count = 0;
 static test_soundmovie_stats_t test_soundmovie_stats;
+static uint64_t test_zmbv_segment_bytes = 0;
+static int test_zmbv_overwrite = 0;
 
 void test_recording_reset(void)
 {
@@ -853,6 +859,16 @@ void test_recording_reset(void)
     memset(test_recording_events, 0, sizeof(test_recording_events));
     test_recording_event_count = 0;
     memset(&test_soundmovie_stats, 0, sizeof(test_soundmovie_stats));
+    test_zmbv_segment_bytes = 0;
+    test_zmbv_overwrite = 0;
+}
+
+void test_recording_set_incomplete(int incomplete, const char *reason)
+{
+    test_recording_stats.incomplete = incomplete ? 1 : 0;
+    snprintf(test_recording_stats.incomplete_reason,
+             sizeof(test_recording_stats.incomplete_reason), "%s",
+             reason ? reason : "");
 }
 
 void test_recording_set_save_failure(int fail)
@@ -877,6 +893,7 @@ void test_recording_set_counters(uint64_t submitted, uint64_t recorded,
     test_recording_stats.frames_skipped_warp = skipped_warp;
     test_recording_stats.frames_failed = failed;
     test_recording_stats.host_elapsed_s = host_elapsed_s;
+    test_recording_stats.host_elapsed_ticks = (uint64_t)(host_elapsed_s * 1000000.0);
     test_recording_stats.warp_transitions = warp_transitions;
     test_recording_stats.sync_warnings = sync_warnings;
     test_recording_stats.max_sync_behind_ms = max_sync_behind_ms;
@@ -905,6 +922,7 @@ void test_recording_add_event(const char *name, const char *detail,
     snprintf(event->name, sizeof(event->name), "%s", name ? name : "");
     snprintf(event->detail, sizeof(event->detail), "%s", detail ? detail : "");
     event->host_elapsed_s = host_elapsed_s;
+    event->host_elapsed_ticks = (uint64_t)(host_elapsed_s * 1000000.0);
     event->emulated_frames = frames;
     event->emulated_cycles = cycles;
 }
@@ -992,6 +1010,17 @@ void soundmovie_get_stats(test_soundmovie_stats_t *stats)
         *stats = test_soundmovie_stats;
     }
 }
+
+/* ZMBV segment metadata stubs for MCP tool tests. */
+void zmbvdrv_set_segment_bytes(uint64_t bytes) { test_zmbv_segment_bytes = bytes; }
+uint64_t zmbvdrv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }
+void zmbvdrv_set_overwrite(int enable) { test_zmbv_overwrite = enable ? 1 : 0; }
+int zmbvdrv_get_overwrite(void) { return test_zmbv_overwrite; }
+int test_zmbv_get_overwrite(void) { return test_zmbv_overwrite; }
+int zmbvdrv_segment_count(void) { return 0; }
+int zmbvdrv_segment_get(int index, void *segment) { (void)index; (void)segment; return -1; }
+uint64_t test_zmbv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }
+void test_zmbv_reset_segment_bytes(void) { test_zmbv_segment_bytes = 0; }
 
 /* machine timing and path helpers needed by the recording tools */
 const char machine_name[] = "C64";
@@ -2209,10 +2238,25 @@ void *lib_realloc(void *ptr, size_t size)
  * another thread while the tool waits, and a step that nothing stops runs
  * out its budget. */
 typedef uint32_t tick_t;
+typedef uint64_t tick64_t;
 
 tick_t tick_per_second(void)
 {
     return 1000000;
+}
+
+tick64_t tick_now_64(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000ULL + (uint64_t)now.tv_nsec / 1000ULL;
+}
+
+tick64_t tick_now_64_delta(tick64_t previous_tick)
+{
+    tick64_t now = tick_now_64();
+    return now >= previous_tick ? now - previous_tick : 0;
 }
 
 tick_t tick_now(void)

@@ -982,8 +982,13 @@ lossless by construction.
 #### `vice.recording.start`
 Start recording to an explicit output file. One recording can be active at a
 time. The output directory must exist, and an existing file is refused unless
-`overwrite: true` is passed; a failed start restores driver settings it
-changed. Runs on the emulator thread, like every other MCP tool.
+`overwrite: true` is passed. The same collision policy applies to every
+rotated ZMBV segment: without `overwrite`, an existing segment destination is
+refused without truncating or changing it, including collisions found after
+recording started (the active recording then stops and reports
+`incomplete_reason: "segment_destination_exists"`). A failed start restores
+driver settings it changed. Runs on the emulator thread, like every other MCP
+tool.
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Output file path; parent directory must exist |
@@ -1006,11 +1011,22 @@ Stop and finalize the active recording (close codecs, write the container
 trailer and release the audio stream). No parameters. Reply: `status`
 (`stopped`), `active`, `driver`, `path`, `bytes`, `frames_submitted`,
 `frames_recorded`, `frames_skipped_warp`, `frames_failed`,
-`emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete_due_to_warp` and
-`machine`. Returns -32005 when no recording is active, or when the stopped
-recording left no file or an empty file (the message includes the frame
-counters). Calling stop from the GUI/another path while recording is also
-safe; the state is cleared before the driver closes.
+`emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete`,
+`incomplete_reason`, `incomplete_due_to_warp`,
+`incomplete_due_to_size_limit` and `machine`. Returns -32005 when no
+recording is active, or when the stopped recording left no file or an empty
+file (the message includes the frame counters). Calling stop from the GUI or
+another path while recording is safe; the state is cleared before the driver
+closes. The final ZMBV segment endpoint uses the frozen final emulated clock,
+so single-segment and multi-segment recordings report monotonic cycle/time
+ranges.
+
+When a ZMBV AVI reaches the hard 32-bit RIFF limit with `segment_bytes: 0`,
+the refused chunk is not written and the valid prefix is finalized with a
+correct header and index. The reply reports `incomplete: true`, an
+`incomplete_reason` (`avi_size_limit_reached`), and
+`incomplete_due_to_size_limit: true`; this is separate from a real write
+failure, which cannot be finalized safely.
 
 The start reply only reports `active: true` when the driver is still recording
 after `screenshot_save()` returns; a driver that stops the recording and

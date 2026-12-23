@@ -28,8 +28,30 @@ extern "C" {
 
 typedef struct zmbv_avi_s *zmbv_avi_t;
 
-extern zmbv_avi_t zmbv_avi_start (const char *fname, int width, int height, double fps, int audiorate);
+/* Largest RIFF/AVI payload that fits in the 32-bit RIFF and idx1 fields. */
+#define ZMBV_AVI_MAX_FILE_BYTES 0xFFF00000ULL
+
+/* overwrite != 0 replaces an existing destination; overwrite == 0 refuses
+ * to create over an existing file without changing it. */
+extern zmbv_avi_t zmbv_avi_start (const char *fname, int width, int height, double fps, int audiorate, int overwrite);
 extern int zmbv_avi_stop (zmbv_avi_t zavi);
+
+/* Non-zero after a write was refused only because the next chunk would
+ * exceed ZMBV_AVI_MAX_FILE_BYTES.  Such a session is still finalized with
+ * its valid prefix and header/index. */
+extern int zmbv_avi_size_limit_reached (zmbv_avi_t zavi);
+
+/* Non-zero after a real file I/O error; the container cannot be finalized. */
+extern int zmbv_avi_file_error (zmbv_avi_t zavi);
+
+/* Current file size (header + written chunks); 0 on error. */
+extern uint64_t zmbv_avi_size (zmbv_avi_t zavi);
+
+/* Total PCM bytes written so far. */
+extern uint64_t zmbv_avi_audio_bytes (zmbv_avi_t zavi);
+
+/* Total video frames written so far. */
+extern uint32_t zmbv_avi_frames (zmbv_avi_t zavi);
 
 extern int zmbv_avi_write_chunk (zmbv_avi_t zavi, const char tag[4], uint32_t size, const void *data, uint32_t flags);
 

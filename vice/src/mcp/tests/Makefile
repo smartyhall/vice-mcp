@@ -23,7 +23,7 @@ OBJS = test_mcp_tools.o vice_stubs.o
 
 .PHONY: all test clean
 
-all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv
+all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi
 
 $(LIBMCP):
 	@if [ -f "$(TOP_BUILDDIR)/src/mcp/Makefile" ]; then \
@@ -45,6 +45,13 @@ test_screenshot_recording: test_screenshot_recording.o
 test_ffmpegexedrv: test_ffmpegexedrv.o coproc.o
 	$(CC) $(LDFLAGS) test_ffmpegexedrv.o coproc.o $(LDLIBS) -o $@
 
+# ZMBV AVI writer regressions are standalone (standard C only).
+test_zmbv_avi: test_zmbv_avi.o zmbv_avi.o
+	$(CC) $(LDFLAGS) test_zmbv_avi.o zmbv_avi.o -o $@
+
+zmbv_avi.o: ../../lib/libzmbv/zmbv_avi.c ../../lib/libzmbv/zmbv_avi.h
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../lib/libzmbv -c $< -o $@
+
 test_ffmpegexedrv.o: ../../gfxoutputdrv/ffmpegexedrv.c
 
 coproc.o: ../../arch/shared/coproc.c
@@ -53,11 +60,13 @@ coproc.o: ../../arch/shared/coproc.c
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv
+test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi
 	./test_mcp_tools
 	./test_screenshot_recording
 	./test_ffmpegexedrv
+	./test_zmbv_avi
 
 clean:
 	rm -f $(OBJS) test_mcp_tools test_screenshot_recording.o test_screenshot_recording \
-		test_ffmpegexedrv.o coproc.o test_ffmpegexedrv
+		test_ffmpegexedrv.o coproc.o test_ffmpegexedrv \
+		test_zmbv_avi.o zmbv_avi.o test_zmbv_avi
