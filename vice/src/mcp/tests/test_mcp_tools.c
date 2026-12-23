@@ -11305,6 +11305,116 @@ TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values)
     test_recording_reset();
 }
 
+TEST(recording_start_selects_c128_display)
+{
+    cJSON *params, *response, *machine, *displays;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    test_set_machine_class(TEST_VICE_MACHINE_C128);
+
+    /* Default on x128 is the VIC-II (canvas 1). */
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    displays = cJSON_GetObjectItem(machine, "available_displays");
+    ASSERT_NOT_NULL(displays);
+    ASSERT_INT_EQ(cJSON_GetArraySize(displays), 2);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 0), "id")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 0), "canvas_number")->valuedouble, 1);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 1), "id")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 1), "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 1);
+    cJSON_Delete(response);
+
+    {
+        FILE *f = fopen("./vice_mcp_recording_disp.avi", "wb");
+        ASSERT_NOT_NULL(f);
+        fputs("stand-in", f);
+        fclose(f);
+    }
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 1);
+    cJSON_Delete(response);
+    remove("./vice_mcp_recording_disp.avi");
+
+    /* Explicit VDC selection captures canvas 0 and reports it.  Stop checks
+     * that the output file exists, so create a small stand-in file. */
+    {
+        FILE *f = fopen("./vice_mcp_recording_disp.avi", "wb");
+        ASSERT_NOT_NULL(f);
+        fputs("stand-in", f);
+        fclose(f);
+    }
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp.avi", 1);
+    cJSON_AddStringToObject(params, "display", "vdc");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+    remove("./vice_mcp_recording_disp.avi");
+
+    /* Unknown display is rejected. */
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp2.avi", 0);
+    cJSON_AddStringToObject(params, "display", "vic");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* C64 has no VDC. */
+    test_set_machine_class(TEST_VICE_MACHINE_C64);
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp3.avi", 0);
+    cJSON_AddStringToObject(params, "display", "vdc");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
 TEST(recording_start_and_duplicate_start_refused)
 {
     cJSON *params, *response;
@@ -12089,6 +12199,7 @@ int main(void)
     RUN_TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values);
     RUN_TEST(recording_start_propagates_overwrite_policy);
     RUN_TEST(recording_stop_and_status_report_incomplete_reason);
+    RUN_TEST(recording_start_selects_c128_display);
     RUN_TEST(recording_start_and_duplicate_start_refused);
     RUN_TEST(recording_start_failure_reports_error);
     RUN_TEST(recording_start_detects_driver_that_stopped_silently);
