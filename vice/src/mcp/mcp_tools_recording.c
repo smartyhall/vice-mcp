@@ -489,13 +489,22 @@ cJSON* mcp_tool_recording_capabilities(cJSON *params)
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "native_recording", 1);
     cJSON_AddBoolToObject(response, "active", screenshot_is_recording());
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_min",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_default",
+                            ZMBV_DEFAULT_KEYFRAME_INTERVAL);
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_max",
+                            ZMBV_MAX_KEYFRAME_INTERVAL);
+    cJSON_AddBoolToObject(response, "zmbv_no_compression_default", 0);
+    cJSON_AddNumberToObject(response, "zmbv_no_compression_requires_keyframe_interval",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
     {
         cJSON *accel = cJSON_AddObjectToObject(response, "accelerated_recording");
         if (accel != NULL) {
             cJSON_AddBoolToObject(accel, "sound_density_lock", 1);
             cJSON_AddStringToObject(accel, "sound_density_lock_scope",
                 "active movie recording keeps 48 kHz audio density tied to emulated "
-                "time at -speed > 100; normal-speed recording is unchanged");
+                "time at -speed > 100; normal and reduced speeds are unchanged");
             cJSON_AddBoolToObject(accel, "warp_recording_qualified", 0);
             cJSON_AddStringToObject(accel, "warp_note",
                 "warp mode skips movie frames and is not a preservation master");
@@ -615,6 +624,10 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     int overwrite = 0;
     uint64_t segment_bytes = 0;
     int segment_bytes_specified = 0;
+    int keyframe_interval = ZMBV_DEFAULT_KEYFRAME_INTERVAL;
+    int keyframe_interval_specified = 0;
+    int zmbv_no_compression = 0;
+    int zmbv_no_compression_specified = 0;
     int result;
     char err[1200];
     char resource_name[64];
@@ -674,6 +687,32 @@ cJSON* mcp_tool_recording_start(cJSON *params)
             }
             segment_bytes = (uint64_t)value;
             segment_bytes_specified = 1;
+        }
+        item = cJSON_GetObjectItem(params, "keyframe_interval");
+        if (item != NULL) {
+            double value;
+            if (!cJSON_IsNumber(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS, "keyframe_interval must be an integer");
+            }
+            value = item->valuedouble;
+            if (!(value >= (double)ZMBV_MIN_KEYFRAME_INTERVAL) ||
+                value != floor(value) || value > (double)ZMBV_MAX_KEYFRAME_INTERVAL) {
+                snprintf(err, sizeof(err),
+                         "keyframe_interval must be between %d and %d frames",
+                         ZMBV_MIN_KEYFRAME_INTERVAL, ZMBV_MAX_KEYFRAME_INTERVAL);
+                return mcp_error(MCP_ERROR_INVALID_PARAMS, err);
+            }
+            keyframe_interval = (int)value;
+            keyframe_interval_specified = 1;
+        }
+        item = cJSON_GetObjectItem(params, "zmbv_no_compression");
+        if (item != NULL) {
+            if (!cJSON_IsBool(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                                 "zmbv_no_compression must be a boolean");
+            }
+            zmbv_no_compression = cJSON_IsTrue(item) ? 1 : 0;
+            zmbv_no_compression_specified = 1;
         }
     }
 
@@ -782,6 +821,18 @@ cJSON* mcp_tool_recording_start(cJSON *params)
         return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
                          "segment_bytes is implemented only for the ZMBV AVI driver");
     }
+    if (keyframe_interval_specified && !recording_str_ieq(drv->name, "ZMBV")) {
+        return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
+                         "keyframe_interval is implemented only for the ZMBV AVI driver");
+    }
+    if (zmbv_no_compression_specified && !recording_str_ieq(drv->name, "ZMBV")) {
+        return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
+                         "zmbv_no_compression is implemented only for the ZMBV AVI driver");
+    }
+    if (zmbv_no_compression && keyframe_interval != 1) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "zmbv_no_compression requires keyframe_interval 1");
+    }
 
     canvas = machine_video_canvas_get((unsigned int)recording_canvas_number());
     if (canvas == NULL) {
@@ -790,6 +841,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     if (recording_str_ieq(drv->name, "ZMBV")) {
         zmbvdrv_set_segment_bytes(segment_bytes);
         zmbvdrv_set_overwrite(overwrite);
+        zmbvdrv_set_keyframe_interval(keyframe_interval);
+        zmbvdrv_set_no_compression(zmbv_no_compression);
     }
 
     /* Remember old settings so a failed start can restore them. */
@@ -905,6 +958,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     recording_add_machine_info(response);
     if (recording_str_ieq(drv->name, "ZMBV")) {
         cJSON_AddNumberToObject(response, "segment_bytes_limit", (double)segment_bytes);
+        cJSON_AddNumberToObject(response, "keyframe_interval", keyframe_interval);
+        cJSON_AddBoolToObject(response, "zmbv_no_compression", zmbv_no_compression ? 1 : 0);
         recording_add_segments(response);
     }
     return response;

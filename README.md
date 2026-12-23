@@ -979,8 +979,12 @@ settings and machine timing. No parameters. Reply: `native_recording`,
 and `raw`). `FFMPEG` encodes with an external `ffmpeg` executable and is not
 lossless by construction.
 
-The reply also includes `accelerated_recording` (`sound_density_lock`,
-`sound_density_lock_scope`, `warp_recording_qualified` and `warp_note`).
+The reply also includes `zmbv_keyframe_interval_min` (1),
+`zmbv_keyframe_interval_default` (300), `zmbv_keyframe_interval_max`
+(100000), `zmbv_no_compression_default` (false) and
+`zmbv_no_compression_requires_keyframe_interval` (1), plus
+`accelerated_recording` (`sound_density_lock`, `sound_density_lock_scope`,
+`warp_recording_qualified` and `warp_note`).
 During an active recording, a configured emulation speed above 100% keeps
 48 kHz audio sample density tied to emulated time. Normal (100%) and reduced
 (below 100%) speeds keep their ordinary audio timing behavior, and stopping
@@ -1005,6 +1009,8 @@ tool.
 | `video_codec` | string \| number | | Video codec name or id from the selected container |
 | `audio_codec` | string \| number | | Audio codec name or id from the selected container |
 | `overwrite` | boolean | | Replace an existing output file (default: false) |
+| `keyframe_interval` | number | | ZMBV AVI only: maximum frames between keyframes (min 1, default 300, max 100000; 1 makes every frame a keyframe) |
+| `zmbv_no_compression` | boolean | | ZMBV AVI only: store keyframes without zlib compression (default false; requires `keyframe_interval: 1`) |
 
 Reply: `status` (`recording`), `active`, `driver`, `path`, `container`,
 `video_codec`, `video_codec_name`, `audio_codec`, `audio_codec_name`,

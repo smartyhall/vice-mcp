@@ -76,12 +76,10 @@
 
 #define MAX_AUDIO_BUFFER_SIZE   (((44800 * 2) / 50) * 2)
 
-/* each KEYFRAME_INTERVAL frame will be key one */
-#define KEYFRAME_INTERVAL  (300)
-
 /******************************************************************************/
 
 static int frameno = 0;
+static int keyframe_interval = ZMBV_DEFAULT_KEYFRAME_INTERVAL;
 
 static zmvb_init_flags_t iflg = ZMBV_INIT_FLAG_NONE;
 
@@ -175,6 +173,32 @@ void zmbvdrv_set_overwrite(int enable)
 int zmbvdrv_get_overwrite(void)
 {
     return overwrite_existing;
+}
+
+void zmbvdrv_set_keyframe_interval(int frames)
+{
+    if (frames < ZMBV_MIN_KEYFRAME_INTERVAL) {
+        frames = ZMBV_MIN_KEYFRAME_INTERVAL;
+    }
+    if (frames > ZMBV_MAX_KEYFRAME_INTERVAL) {
+        frames = ZMBV_MAX_KEYFRAME_INTERVAL;
+    }
+    keyframe_interval = frames;
+}
+
+int zmbvdrv_get_keyframe_interval(void)
+{
+    return keyframe_interval;
+}
+
+void zmbvdrv_set_no_compression(int enable)
+{
+    no_zlib = enable ? 1 : 0;
+}
+
+int zmbvdrv_get_no_compression(void)
+{
+    return no_zlib;
 }
 
 static void zmbvdrv_note_incomplete(const char *reason)
@@ -753,9 +777,9 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
     clk_this_video_frame = clk_this_audio_frame = clk_startframe;
     LOG(("zmbvdrv_save start clock: %ld", clk_startframe));
 
-    if (no_zlib) {
-        iflg |= ZMBV_INIT_FLAG_NOZLIB;
-    }
+    /* Rebuild the codec flags for every recording so disabling uncompressed
+     * mode after an earlier recording restores normal zlib compression. */
+    iflg = no_zlib ? ZMBV_INIT_FLAG_NOZLIB : ZMBV_INIT_FLAG_NONE;
     LOG(("zmbvdrv_save using compression level %d", complevel));
 
     zmbvdrv_init_video(screenshot);
@@ -881,7 +905,8 @@ static int zmbvdrv_record(screenshot_t *screenshot)
 
     zmbvdrv_fill_rgb_image(screenshot);
 
-    flags = ((frameno % KEYFRAME_INTERVAL == 0) ? ZMBV_PREP_FLAG_KEYFRAME : ZMBV_PREP_FLAG_NONE);
+    flags = ((keyframe_interval <= 1 || (frameno % keyframe_interval) == 0)
+             ? ZMBV_PREP_FLAG_KEYFRAME : ZMBV_PREP_FLAG_NONE);
 
     frameno++;
 
