@@ -78,9 +78,47 @@ static const char *recording_video_standard_name(int value)
     }
 }
 
+static const char *recording_main_chip(void)
+{
+    switch (machine_class) {
+        case VICE_MACHINE_VIC20:
+            return "vic";
+        case VICE_MACHINE_PLUS4:
+            return "ted";
+        case VICE_MACHINE_PET:
+        case VICE_MACHINE_CBM6x0:
+            return "crtc";
+        default:
+            return "vicii";
+    }
+}
+
 static int recording_canvas_number(void)
 {
     return (machine_class == VICE_MACHINE_C128) ? 1 : 0;
+}
+
+static int recording_canvas_for_display(const char *display)
+{
+    if (display != NULL && strcmp(display, "vdc") == 0) {
+        return 0;
+    }
+    return recording_canvas_number();
+}
+
+/* Last display selected by a successful start, for status/stop reporting.
+ * The machine class is stored too so a later machine switch cannot carry a
+ * display name that does not exist on the new machine. */
+static char recording_selected_display[16];
+static int recording_selected_machine_class;
+
+static const char *recording_current_display(void)
+{
+    if (recording_selected_display[0] != '\0' &&
+        recording_selected_machine_class == (int)machine_class) {
+        return recording_selected_display;
+    }
+    return recording_main_chip();
 }
 
 static const char *recording_driver_prefix(const char *driver)
@@ -199,11 +237,58 @@ static void recording_add_codec_list(cJSON *parent, const char *key, gfxoutputdr
     cJSON_AddItemToObject(parent, key, array);
 }
 
+static void recording_canvas_resolution(struct video_canvas_s *canvas,
+                                       unsigned int *width, unsigned int *height,
+                                       unsigned int *visible_width, unsigned int *visible_height)
+{
+    *width = *height = *visible_width = *visible_height = 0;
+    if (canvas != NULL && canvas->draw_buffer != NULL) {
+        *width = canvas->draw_buffer->canvas_physical_width;
+        *height = canvas->draw_buffer->canvas_physical_height;
+        if (*width == 0) {
+            *width = canvas->draw_buffer->visible_width;
+        }
+        if (*height == 0) {
+            *height = canvas->draw_buffer->visible_height;
+        }
+        *visible_width = canvas->draw_buffer->visible_width;
+        *visible_height = canvas->draw_buffer->visible_height;
+    }
+}
+
+static void recording_add_display_entry(cJSON *displays, const char *id,
+                                        unsigned int canvas_number, int is_default)
+{
+    cJSON *item = cJSON_CreateObject();
+    cJSON *resolution = cJSON_CreateObject();
+    unsigned int width, height, visible_width, visible_height;
+
+    if (item == NULL || resolution == NULL) {
+        if (item != NULL) cJSON_Delete(item);
+        if (resolution != NULL) cJSON_Delete(resolution);
+        return;
+    }
+    recording_canvas_resolution(machine_video_canvas_get(canvas_number),
+                                &width, &height, &visible_width, &visible_height);
+    cJSON_AddStringToObject(item, "id", id);
+    cJSON_AddNumberToObject(item, "canvas_number", canvas_number);
+    cJSON_AddBoolToObject(item, "default", is_default);
+    cJSON_AddNumberToObject(resolution, "width", width);
+    cJSON_AddNumberToObject(resolution, "height", height);
+    cJSON_AddNumberToObject(resolution, "visible_width", visible_width);
+    cJSON_AddNumberToObject(resolution, "visible_height", visible_height);
+    cJSON_AddItemToObject(item, "native_resolution", resolution);
+    cJSON_AddItemToArray(displays, item);
+}
+
 static void recording_add_machine_info(cJSON *parent)
 {
     cJSON *machine = cJSON_CreateObject();
     cJSON *resolution = cJSON_CreateObject();
+    cJSON *displays = cJSON_CreateArray();
     struct video_canvas_s *canvas;
+    const char *display = recording_current_display();
+    int canvas_number = recording_canvas_for_display(display);
     int video_standard = 0;
     long cps = machine_get_cycles_per_second();
     long cpf = machine_get_cycles_per_frame();
@@ -214,21 +299,20 @@ static void recording_add_machine_info(cJSON *parent)
         return;
     }
     resources_get_int("MachineVideoStandard", &video_standard);
-    canvas = machine_video_canvas_get((unsigned int)recording_canvas_number());
-    if (canvas != NULL && canvas->draw_buffer != NULL) {
-        width = canvas->draw_buffer->canvas_physical_width;
-        height = canvas->draw_buffer->canvas_physical_height;
-        if (width == 0) {
-            width = canvas->draw_buffer->visible_width;
+    canvas = machine_video_canvas_get((unsigned int)canvas_number);
+    recording_canvas_resolution(canvas, &width, &height, &visible_width, &visible_height);
+
+    if (displays != NULL) {
+        recording_add_display_entry(displays, recording_main_chip(),
+                                    (unsigned int)recording_canvas_number(), 1);
+        if (machine_class == VICE_MACHINE_C128) {
+            recording_add_display_entry(displays, "vdc", 0, 0);
         }
-        if (height == 0) {
-            height = canvas->draw_buffer->visible_height;
-        }
-        visible_width = canvas->draw_buffer->visible_width;
-        visible_height = canvas->draw_buffer->visible_height;
     }
 
     cJSON_AddStringToObject(machine, "machine", machine_name);
+    cJSON_AddStringToObject(machine, "display", display);
+    cJSON_AddNumberToObject(machine, "canvas_number", canvas_number);
     cJSON_AddNumberToObject(machine, "video_standard_resource", video_standard);
     cJSON_AddStringToObject(machine, "video_standard",
                             recording_video_standard_name(video_standard));
@@ -244,6 +328,9 @@ static void recording_add_machine_info(cJSON *parent)
     cJSON_AddStringToObject(resolution, "note",
                             "recorder output is the emulator's own framebuffer at native resolution");
     cJSON_AddItemToObject(machine, "native_resolution", resolution);
+    if (displays != NULL) {
+        cJSON_AddItemToObject(machine, "available_displays", displays);
+    }
     cJSON_AddItemToObject(parent, "machine", machine);
 }
 
@@ -489,6 +576,27 @@ cJSON* mcp_tool_recording_capabilities(cJSON *params)
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "native_recording", 1);
     cJSON_AddBoolToObject(response, "active", screenshot_is_recording());
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_min",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_default",
+                            ZMBV_DEFAULT_KEYFRAME_INTERVAL);
+    cJSON_AddNumberToObject(response, "zmbv_keyframe_interval_max",
+                            ZMBV_MAX_KEYFRAME_INTERVAL);
+    cJSON_AddBoolToObject(response, "zmbv_no_compression_default", 0);
+    cJSON_AddNumberToObject(response, "zmbv_no_compression_requires_keyframe_interval",
+                            ZMBV_MIN_KEYFRAME_INTERVAL);
+    {
+        cJSON *accel = cJSON_AddObjectToObject(response, "accelerated_recording");
+        if (accel != NULL) {
+            cJSON_AddBoolToObject(accel, "sound_density_lock", 1);
+            cJSON_AddStringToObject(accel, "sound_density_lock_scope",
+                "active movie recording keeps 48 kHz audio density tied to emulated "
+                "time at -speed > 100; normal and reduced speeds are unchanged");
+            cJSON_AddBoolToObject(accel, "warp_recording_qualified", 0);
+            cJSON_AddStringToObject(accel, "warp_note",
+                "warp mode skips movie frames and is not a preservation master");
+        }
+    }
     drivers_array = cJSON_CreateArray();
     if (drivers_array == NULL) {
         cJSON_Delete(response);
@@ -600,9 +708,16 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     gfxoutputdrv_codec_t *audio_codec = NULL;
     gfxoutputdrv_codec_t *video_codec = NULL;
     struct video_canvas_s *canvas;
+    const char *display = NULL;
+    const char *display_error = NULL;
+    int canvas_number;
     int overwrite = 0;
     uint64_t segment_bytes = 0;
     int segment_bytes_specified = 0;
+    int keyframe_interval = ZMBV_DEFAULT_KEYFRAME_INTERVAL;
+    int keyframe_interval_specified = 0;
+    int zmbv_no_compression = 0;
+    int zmbv_no_compression_specified = 0;
     int result;
     char err[1200];
     char resource_name[64];
@@ -662,6 +777,32 @@ cJSON* mcp_tool_recording_start(cJSON *params)
             }
             segment_bytes = (uint64_t)value;
             segment_bytes_specified = 1;
+        }
+        item = cJSON_GetObjectItem(params, "keyframe_interval");
+        if (item != NULL) {
+            double value;
+            if (!cJSON_IsNumber(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS, "keyframe_interval must be an integer");
+            }
+            value = item->valuedouble;
+            if (!(value >= (double)ZMBV_MIN_KEYFRAME_INTERVAL) ||
+                value != floor(value) || value > (double)ZMBV_MAX_KEYFRAME_INTERVAL) {
+                snprintf(err, sizeof(err),
+                         "keyframe_interval must be between %d and %d frames",
+                         ZMBV_MIN_KEYFRAME_INTERVAL, ZMBV_MAX_KEYFRAME_INTERVAL);
+                return mcp_error(MCP_ERROR_INVALID_PARAMS, err);
+            }
+            keyframe_interval = (int)value;
+            keyframe_interval_specified = 1;
+        }
+        item = cJSON_GetObjectItem(params, "zmbv_no_compression");
+        if (item != NULL) {
+            if (!cJSON_IsBool(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                                 "zmbv_no_compression must be a boolean");
+            }
+            zmbv_no_compression = cJSON_IsTrue(item) ? 1 : 0;
+            zmbv_no_compression_specified = 1;
         }
     }
 
@@ -770,14 +911,32 @@ cJSON* mcp_tool_recording_start(cJSON *params)
         return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
                          "segment_bytes is implemented only for the ZMBV AVI driver");
     }
+    if (keyframe_interval_specified && !recording_str_ieq(drv->name, "ZMBV")) {
+        return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
+                         "keyframe_interval is implemented only for the ZMBV AVI driver");
+    }
+    if (zmbv_no_compression_specified && !recording_str_ieq(drv->name, "ZMBV")) {
+        return mcp_error(MCP_ERROR_NOT_IMPLEMENTED,
+                         "zmbv_no_compression is implemented only for the ZMBV AVI driver");
+    }
+    if (zmbv_no_compression && keyframe_interval != 1) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                         "zmbv_no_compression requires keyframe_interval 1");
+    }
 
-    canvas = machine_video_canvas_get((unsigned int)recording_canvas_number());
+    canvas_number = mcp_display_select(params, &display, &display_error);
+    if (canvas_number < 0) {
+        return mcp_error(MCP_ERROR_INVALID_PARAMS, display_error);
+    }
+    canvas = machine_video_canvas_get((unsigned int)canvas_number);
     if (canvas == NULL) {
         return mcp_error(MCP_ERROR_INTERNAL_ERROR, "Cannot get video canvas");
     }
     if (recording_str_ieq(drv->name, "ZMBV")) {
         zmbvdrv_set_segment_bytes(segment_bytes);
         zmbvdrv_set_overwrite(overwrite);
+        zmbvdrv_set_keyframe_interval(keyframe_interval);
+        zmbvdrv_set_no_compression(zmbv_no_compression);
     }
 
     /* Remember old settings so a failed start can restore them. */
@@ -839,6 +998,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     }
 
     lib_free(old_format);
+    snprintf(recording_selected_display, sizeof(recording_selected_display), "%s", display);
+    recording_selected_machine_class = (int)machine_class;
     screenshot_recording_get_stats(&stats);
     if (prefix != NULL) {
         snprintf(resource_name, sizeof(resource_name), "%sFormat", prefix);
@@ -869,6 +1030,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     cJSON_AddBoolToObject(response, "active", 1);
     cJSON_AddStringToObject(response, "driver", drv->name);
     cJSON_AddStringToObject(response, "path", path);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     if (cur_format != NULL) {
         cJSON_AddStringToObject(response, "container", cur_format);
     } else if (fmt != NULL) {
@@ -893,6 +1056,8 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     recording_add_machine_info(response);
     if (recording_str_ieq(drv->name, "ZMBV")) {
         cJSON_AddNumberToObject(response, "segment_bytes_limit", (double)segment_bytes);
+        cJSON_AddNumberToObject(response, "keyframe_interval", keyframe_interval);
+        cJSON_AddBoolToObject(response, "zmbv_no_compression", zmbv_no_compression ? 1 : 0);
         recording_add_segments(response);
     }
     return response;
@@ -928,6 +1093,8 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     char path[SCREENSHOT_RECORDING_PATH_LEN];
     char msg[1200];
     uint64_t cycles_elapsed;
+    const char *display;
+    int canvas_number;
 
     (void)params;
     log_message(mcp_tools_log, "Handling vice.recording.stop");
@@ -968,6 +1135,10 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     cJSON_AddBoolToObject(response, "active", 0);
     cJSON_AddStringToObject(response, "driver", stats.driver);
     cJSON_AddStringToObject(response, "path", path);
+    display = recording_current_display();
+    canvas_number = recording_canvas_for_display(display);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddNumberToObject(response, "bytes", (double)file_size);
     cJSON_AddNumberToObject(response, "frames_submitted", (double)stats.frames_submitted);
     cJSON_AddNumberToObject(response, "frames_recorded", (double)stats.frames_recorded);
@@ -1004,6 +1175,8 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     int sample_rate = 0;
     int channels = 0;
     unsigned int width = 0, height = 0;
+    const char *display;
+    int canvas_number;
 
     (void)params;
     screenshot_recording_get_stats(&stats);
@@ -1020,7 +1193,9 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     if (cps > 0 && sample_rate > 0) {
         expected_samples = (uint64_t)(((double)cycles_elapsed * (double)sample_rate) / (double)cps);
     }
-    canvas = machine_video_canvas_get((unsigned int)recording_canvas_number());
+    display = recording_current_display();
+    canvas_number = recording_canvas_for_display(display);
+    canvas = machine_video_canvas_get((unsigned int)canvas_number);
     if (canvas != NULL && canvas->draw_buffer != NULL) {
         width = canvas->draw_buffer->canvas_physical_width;
         height = canvas->draw_buffer->canvas_physical_height;
@@ -1034,6 +1209,8 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     }
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "active", stats.active ? 1 : 0);
+    cJSON_AddStringToObject(response, "display", display);
+    cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddBoolToObject(response, "warp_mode", stats.warp_mode ? 1 : 0);
     cJSON_AddBoolToObject(response, "warp_mode_at_start", stats.warp_mode_at_start ? 1 : 0);
     recording_add_incomplete_info(response, &stats);
@@ -1132,6 +1309,7 @@ cJSON* mcp_tool_recording_status(cJSON *params)
         "encoded timestamps and final container duration must be measured from the output file (ffprobe)");
     cJSON_AddItemToObject(response, "unavailable", unavailable);
 
+    recording_add_machine_info(response);
     recording_add_events(response);
     if (recording_str_ieq(stats.driver, "ZMBV")) {
         recording_add_segments(response);

@@ -341,6 +341,7 @@ static void mcp_add_display_prop(cJSON *props)
 cJSON* mcp_tool_tools_list(cJSON *params)
 {
     cJSON *response, *tools_array, *tool_obj, *schema, *props, *required;
+    cJSON *prop;
     int i;
 
     (void)params;  /* Unused */
@@ -540,6 +541,22 @@ cJSON* mcp_tool_tools_list(cJSON *params)
                 "Replace an existing output file (default: false; an existing file is refused)"));
             cJSON_AddItemToObject(props, "segment_bytes", mcp_prop_number(
                 "ZMBV AVI only: rotate to a new segment before this many bytes (default 2000000000; 0 disables rotation; the 32-bit RIFF limit is still enforced)"));
+            prop = mcp_prop_number(
+                "ZMBV AVI only: maximum distance between keyframes in frames (minimum 1, default 300, maximum 100000; 1 makes every frame a keyframe)");
+            if (prop != NULL) {
+                cJSON_AddNumberToObject(prop, "minimum", 1);
+                cJSON_AddNumberToObject(prop, "maximum", 100000);
+                cJSON_AddNumberToObject(prop, "default", 300);
+            }
+            cJSON_AddItemToObject(props, "keyframe_interval", prop);
+            prop = mcp_prop_boolean(
+                "ZMBV AVI only: store keyframes without zlib compression (default false; requires keyframe_interval 1)");
+            if (prop != NULL) {
+                cJSON_AddBoolToObject(prop, "default", 0);
+                cJSON_AddNumberToObject(prop, "x-requires-keyframe-interval", 1);
+            }
+            cJSON_AddItemToObject(props, "zmbv_no_compression", prop);
+            mcp_add_display_prop(props);
             required = cJSON_CreateArray();
             cJSON_AddItemToArray(required, cJSON_CreateString("path"));
             schema = mcp_schema_object(props, required);

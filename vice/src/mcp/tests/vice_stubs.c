@@ -420,6 +420,7 @@ void test_vsync_frame(void)
 
 /* Vsync warp mode stubs - WarpMode is not a VICE resource, uses vsync API */
 static int stub_warp_mode = 0;
+void sound_set_recording_density_lock(int enable) { (void)enable; }
 void vsync_set_warp_mode(int val) { stub_warp_mode = val ? 1 : 0; }
 int vsync_get_warp_mode(void) { return stub_warp_mode; }
 
@@ -1012,11 +1013,21 @@ void soundmovie_get_stats(test_soundmovie_stats_t *stats)
 }
 
 /* ZMBV segment metadata stubs for MCP tool tests. */
+static int test_zmbv_keyframe_interval = 300;
+static int test_zmbv_no_compression = 0;
 void zmbvdrv_set_segment_bytes(uint64_t bytes) { test_zmbv_segment_bytes = bytes; }
 uint64_t zmbvdrv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }
 void zmbvdrv_set_overwrite(int enable) { test_zmbv_overwrite = enable ? 1 : 0; }
 int zmbvdrv_get_overwrite(void) { return test_zmbv_overwrite; }
 int test_zmbv_get_overwrite(void) { return test_zmbv_overwrite; }
+void zmbvdrv_set_keyframe_interval(int frames) { test_zmbv_keyframe_interval = frames; }
+int zmbvdrv_get_keyframe_interval(void) { return test_zmbv_keyframe_interval; }
+void zmbvdrv_set_no_compression(int enable) { test_zmbv_no_compression = enable ? 1 : 0; }
+int zmbvdrv_get_no_compression(void) { return test_zmbv_no_compression; }
+int test_zmbv_get_keyframe_interval(void) { return test_zmbv_keyframe_interval; }
+void test_zmbv_reset_keyframe_interval(void) { test_zmbv_keyframe_interval = 300; }
+int test_zmbv_get_no_compression(void) { return test_zmbv_no_compression; }
+void test_zmbv_reset_no_compression(void) { test_zmbv_no_compression = 0; }
 int zmbvdrv_segment_count(void) { return 0; }
 int zmbvdrv_segment_get(int index, void *segment) { (void)index; (void)segment; return -1; }
 uint64_t test_zmbv_get_segment_bytes(void) { return test_zmbv_segment_bytes; }
