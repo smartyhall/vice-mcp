@@ -31,6 +31,11 @@
 #define MCP_ERROR_NOT_IMPLEMENTED  -32000
 #define MCP_ERROR_RECORDING_FAILED -32005
 
+/* Sound playback-suppression query used by recording tests. */
+extern void sound_set_recording_playback_suppression(int enable);
+extern int sound_get_recording_playback_suppression(void);
+extern int sound_is_recording_playback_suppressed(void);
+
 /* MCP tool function declarations */
 extern cJSON* mcp_tool_ping(cJSON *params);
 extern cJSON* mcp_tools_dispatch(const char *tool_name, cJSON *params);
@@ -10954,6 +10959,10 @@ extern void test_soundmovie_set_counters(int active, int sample_rate, int channe
 extern uint64_t test_zmbv_get_segment_bytes(void);
 extern int test_zmbv_get_overwrite(void);
 extern void test_recording_set_incomplete(int incomplete, const char *reason);
+extern int test_zmbv_get_keyframe_interval(void);
+extern void test_zmbv_reset_keyframe_interval(void);
+extern int test_zmbv_get_no_compression(void);
+extern void test_zmbv_reset_no_compression(void);
 extern void vsync_set_warp_mode(int val);
 
 static cJSON *recording_start_request(const char *driver, const char *container,
@@ -10984,10 +10993,46 @@ static int response_message_contains(cJSON *response, const char *needle)
 
 TEST(recording_tools_are_advertised)
 {
+    cJSON *response, *tools, *entry, *props = NULL, *prop;
+    int found = 0;
+
     ASSERT_TRUE(tools_list_has_name("vice_recording_capabilities"));
     ASSERT_TRUE(tools_list_has_name("vice_recording_start"));
     ASSERT_TRUE(tools_list_has_name("vice_recording_stop"));
     ASSERT_TRUE(tools_list_has_name("vice_recording_status"));
+
+    response = mcp_tool_tools_list(NULL);
+    ASSERT_NOT_NULL(response);
+    tools = cJSON_GetObjectItem(response, "tools");
+    cJSON_ArrayForEach(entry, tools) {
+        cJSON *name = cJSON_GetObjectItem(entry, "name");
+        if (name != NULL && strcmp(name->valuestring, "vice_recording_start") == 0) {
+            props = cJSON_GetObjectItem(cJSON_GetObjectItem(entry, "inputSchema"), "properties");
+            found = 1;
+        }
+    }
+    ASSERT_TRUE(found);
+    ASSERT_NOT_NULL(props);
+
+    prop = cJSON_GetObjectItem(props, "keyframe_interval");
+    ASSERT_NOT_NULL(prop);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "number");
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "minimum")->valueint, 1);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "default")->valueint, 300);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "maximum")->valueint, 100000);
+
+    prop = cJSON_GetObjectItem(props, "zmbv_no_compression");
+    ASSERT_NOT_NULL(prop);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "boolean");
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(prop, "default")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "x-requires-keyframe-interval")->valueint, 1);
+
+    prop = cJSON_GetObjectItem(props, "suppress_playback");
+    ASSERT_NOT_NULL(prop);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "boolean");
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(prop, "default")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "x-accelerated-recording-only")->valueint, 1);
+    cJSON_Delete(response);
 }
 
 TEST(recording_capabilities_lists_native_drivers)
@@ -11002,6 +11047,12 @@ TEST(recording_capabilities_lists_native_drivers)
     ASSERT_TRUE(response_code(response) == 0);
     ASSERT_STR_EQ(cJSON_GetObjectItem(response, "status")->valuestring, "ok");
     ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "native_recording")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response, "zmbv_keyframe_interval_min")->valueint, 1);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response, "zmbv_keyframe_interval_default")->valueint, 300);
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response, "zmbv_keyframe_interval_max")->valueint, 100000);
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "zmbv_no_compression_default")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(response,
+                "zmbv_no_compression_requires_keyframe_interval")->valueint, 1);
     drivers = cJSON_GetObjectItem(response, "drivers");
     ASSERT_NOT_NULL(drivers);
     ASSERT_TRUE(cJSON_IsArray(drivers));
@@ -11055,6 +11106,102 @@ TEST(recording_start_propagates_overwrite_policy)
     cJSON_Delete(response);
     mcp_tool_recording_stop(NULL);
 
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_start_suppresses_playback_explicitly_and_restores)
+{
+    const char *path = "./vice_mcp_recording_suppress.avi";
+    cJSON *params, *response, *accel;
+    FILE *f;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+
+    /* Default stays ordinary: explicit opt-in only. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 0);
+    cJSON_Delete(response);
+    f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("stand-in", f);
+    fclose(f);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    cJSON_Delete(response);
+    remove(path);
+
+    /* Explicit true is reported by start/status and cleared by stop. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    cJSON_AddBoolToObject(params, "suppress_playback", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 1);
+    ASSERT_INT_EQ(sound_is_recording_playback_suppressed(), 1);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    cJSON_Delete(response);
+
+    f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("stand-in", f);
+    fclose(f);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 0);
+    ASSERT_INT_EQ(sound_is_recording_playback_suppressed(), 0);
+    remove(path);
+
+    /* Invalid type is rejected before recording starts. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    cJSON_AddStringToObject(params, "suppress_playback", "yes");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* A failed start does not leave the mode stuck on. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    cJSON_AddBoolToObject(params, "suppress_playback", 1);
+    test_recording_set_save_failure(1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_TRUE(response_code(response) != 0);
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 0);
+    test_recording_set_save_failure(0);
+
+    /* Capabilities advertise the explicit option and scope. */
+    response = mcp_tool_recording_capabilities(NULL);
+    ASSERT_NOT_NULL(response);
+    accel = cJSON_GetObjectItem(response, "accelerated_recording");
+    ASSERT_NOT_NULL(accel);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(accel, "playback_suppression_supported")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(accel, "playback_suppression_default")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(accel, "playback_suppression_parameter")->valuestring,
+                  "suppress_playback");
+    ASSERT_NOT_NULL(cJSON_GetObjectItem(accel, "playback_suppression_scope"));
+    cJSON_Delete(response);
+
+    remove(path);
     test_canvas_reset(0);
     test_recording_reset();
 }
@@ -11201,6 +11348,171 @@ TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values)
 
     params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_seg3.avi", 0);
     cJSON_AddNumberToObject(params, "segment_bytes", 5000000000.0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* keyframe_interval defaults to 300 and accepts 1 (every frame a keyframe). */
+    test_zmbv_reset_keyframe_interval();
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_keyframe_interval(), 300);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "keyframe_interval")->valuedouble, 300);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf.avi", 1);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_keyframe_interval(), 1);
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "keyframe_interval")->valuedouble, 1);
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf2.avi", 0);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf3.avi", 0);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 100001);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* Uncompressed keyframes require interval 1. */
+    test_zmbv_reset_no_compression();
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf4.avi", 0);
+    cJSON_AddBoolToObject(params, "zmbv_no_compression", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_kf4.avi", 1);
+    cJSON_AddNumberToObject(params, "keyframe_interval", 1);
+    cJSON_AddBoolToObject(params, "zmbv_no_compression", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_INT_EQ(test_zmbv_get_no_compression(), 1);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "zmbv_no_compression")));
+    cJSON_Delete(response);
+    mcp_tool_recording_stop(NULL);
+
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_start_selects_c128_display)
+{
+    cJSON *params, *response, *machine, *displays;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+    test_set_machine_class(TEST_VICE_MACHINE_C128);
+
+    /* Default on x128 is the VIC-II (canvas 1). */
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp.avi", 0);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    displays = cJSON_GetObjectItem(machine, "available_displays");
+    ASSERT_NOT_NULL(displays);
+    ASSERT_INT_EQ(cJSON_GetArraySize(displays), 2);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 0), "id")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 0), "canvas_number")->valuedouble, 1);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 1), "id")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(cJSON_GetArrayItem(displays, 1), "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 1);
+    cJSON_Delete(response);
+
+    {
+        FILE *f = fopen("./vice_mcp_recording_disp.avi", "wb");
+        ASSERT_NOT_NULL(f);
+        fputs("stand-in", f);
+        fclose(f);
+    }
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 1);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vicii");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 1);
+    cJSON_Delete(response);
+    remove("./vice_mcp_recording_disp.avi");
+
+    /* Explicit VDC selection captures canvas 0 and reports it.  Stop checks
+     * that the output file exists, so create a small stand-in file. */
+    {
+        FILE *f = fopen("./vice_mcp_recording_disp.avi", "wb");
+        ASSERT_NOT_NULL(f);
+        fputs("stand-in", f);
+        fclose(f);
+    }
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp.avi", 1);
+    cJSON_AddStringToObject(params, "display", "vdc");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(response, "canvas_number")->valuedouble, 0);
+    machine = cJSON_GetObjectItem(response, "machine");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(machine, "display")->valuestring, "vdc");
+    ASSERT_INT_EQ((int)cJSON_GetObjectItem(machine, "canvas_number")->valuedouble, 0);
+    cJSON_Delete(response);
+    remove("./vice_mcp_recording_disp.avi");
+
+    /* Unknown display is rejected. */
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp2.avi", 0);
+    cJSON_AddStringToObject(params, "display", "vic");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* C64 has no VDC. */
+    test_set_machine_class(TEST_VICE_MACHINE_C64);
+    params = recording_start_request("ZMBV", "AVI", "./vice_mcp_recording_disp3.avi", 0);
+    cJSON_AddStringToObject(params, "display", "vdc");
     response = mcp_tool_recording_start(params);
     cJSON_Delete(params);
     ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
@@ -11993,7 +12305,9 @@ int main(void)
     RUN_TEST(recording_start_rejects_invalid_requests);
     RUN_TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values);
     RUN_TEST(recording_start_propagates_overwrite_policy);
+    RUN_TEST(recording_start_suppresses_playback_explicitly_and_restores);
     RUN_TEST(recording_stop_and_status_report_incomplete_reason);
+    RUN_TEST(recording_start_selects_c128_display);
     RUN_TEST(recording_start_and_duplicate_start_refused);
     RUN_TEST(recording_start_failure_reports_error);
     RUN_TEST(recording_start_detects_driver_that_stopped_silently);

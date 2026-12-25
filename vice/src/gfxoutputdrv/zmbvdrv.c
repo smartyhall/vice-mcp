@@ -76,12 +76,10 @@
 
 #define MAX_AUDIO_BUFFER_SIZE   (((44800 * 2) / 50) * 2)
 
-/* each KEYFRAME_INTERVAL frame will be key one */
-#define KEYFRAME_INTERVAL  (300)
-
 /******************************************************************************/
 
 static int frameno = 0;
+static int keyframe_interval = ZMBV_DEFAULT_KEYFRAME_INTERVAL;
 
 static zmvb_init_flags_t iflg = ZMBV_INIT_FLAG_NONE;
 
@@ -141,6 +139,7 @@ static zmbv_recording_segment_t segment_records[ZMBV_MAX_SEGMENTS];
 static char segment_base_path[ZMBV_SEGMENT_PATH_LEN];
 static uint64_t segment_total_frames;
 static uint64_t segment_recording_start_tick;
+static int segment_rotation_pending;
 
 static uint64_t zmbvdrv_host_ticks_now(void)
 {
@@ -175,6 +174,32 @@ void zmbvdrv_set_overwrite(int enable)
 int zmbvdrv_get_overwrite(void)
 {
     return overwrite_existing;
+}
+
+void zmbvdrv_set_keyframe_interval(int frames)
+{
+    if (frames < ZMBV_MIN_KEYFRAME_INTERVAL) {
+        frames = ZMBV_MIN_KEYFRAME_INTERVAL;
+    }
+    if (frames > ZMBV_MAX_KEYFRAME_INTERVAL) {
+        frames = ZMBV_MAX_KEYFRAME_INTERVAL;
+    }
+    keyframe_interval = frames;
+}
+
+int zmbvdrv_get_keyframe_interval(void)
+{
+    return keyframe_interval;
+}
+
+void zmbvdrv_set_no_compression(int enable)
+{
+    no_zlib = enable ? 1 : 0;
+}
+
+int zmbvdrv_get_no_compression(void)
+{
+    return no_zlib;
 }
 
 static void zmbvdrv_note_incomplete(const char *reason)
@@ -223,11 +248,10 @@ static int zmbvdrv_segment_path(int index, char *out, size_t out_size)
     return (written >= 0 && (size_t)written < out_size) ? 0 : -1;
 }
 
-static int zmbvdrv_segment_begin(int index, const char *path)
+static int zmbvdrv_segment_begin(int index, const char *path,
+                                 uint64_t cycles, uint64_t ticks)
 {
     zmbv_recording_segment_t *record;
-    uint64_t cycles = screenshot_recording_emulated_cycles_now();
-    uint64_t ticks = zmbvdrv_host_ticks_now();
 
     if (index < 0 || index >= ZMBV_MAX_SEGMENTS) {
         return -1;
@@ -249,7 +273,9 @@ static int zmbvdrv_segment_begin(int index, const char *path)
     return 0;
 }
 
-static int zmbvdrv_segment_finalize_current(int reason)
+static int zmbvdrv_segment_finalize_current(int reason, int have_end,
+                                            uint64_t end_cycles,
+                                            uint64_t end_ticks)
 {
     zmbv_recording_segment_t *record;
     size_t file_size = 0;
@@ -263,8 +289,13 @@ static int zmbvdrv_segment_finalize_current(int reason)
     if (record->closed) {
         return 0;
     }
-    record->emulated_cycles_end = screenshot_recording_emulated_cycles_now();
-    record->host_end_ticks = zmbvdrv_host_ticks_now();
+    if (have_end) {
+        record->emulated_cycles_end = end_cycles;
+        record->host_end_ticks = end_ticks;
+    } else {
+        record->emulated_cycles_end = screenshot_recording_emulated_cycles_now();
+        record->host_end_ticks = zmbvdrv_host_ticks_now();
+    }
     if (zavi != NULL) {
         stop_rc = zmbv_avi_stop(zavi);
         zavi = NULL;
@@ -283,6 +314,8 @@ static int zmbvdrv_segment_rotate(void)
     int next_index;
     size_t existing_size = 0;
     unsigned int existing_isdir = 0;
+    uint64_t cycles = screenshot_recording_emulated_cycles_now();
+    uint64_t ticks = zmbvdrv_host_ticks_now();
 
     next_index = segment_count_value;
     if (next_index >= ZMBV_MAX_SEGMENTS) {
@@ -301,7 +334,7 @@ static int zmbvdrv_segment_rotate(void)
         zmbvdrv_note_incomplete("segment_destination_exists");
         return -1;
     }
-    if (zmbvdrv_segment_finalize_current(1) != 0) {
+    if (zmbvdrv_segment_finalize_current(1, 1, cycles, ticks) != 0) {
         zmbvdrv_note_incomplete("segment_finalize_failed");
         return -1;
     }
@@ -316,7 +349,7 @@ static int zmbvdrv_segment_rotate(void)
         }
         return -1;
     }
-    if (zmbvdrv_segment_begin(next_index, next_path) < 0) {
+    if (zmbvdrv_segment_begin(next_index, next_path, cycles, ticks) < 0) {
         zmbv_avi_stop(zavi);
         zavi = NULL;
         zmbvdrv_note_incomplete("segment_metadata_failed");
@@ -324,6 +357,7 @@ static int zmbvdrv_segment_rotate(void)
     }
     /* The first frame of a new AVI must be a keyframe. */
     frameno = 0;
+    segment_rotation_pending = 0;
     log_message(LOG_DEFAULT, "zmbvdrv: rotated to AVI segment %d: %s",
                 next_index, next_path);
     return 0;
@@ -753,9 +787,9 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
     clk_this_video_frame = clk_this_audio_frame = clk_startframe;
     LOG(("zmbvdrv_save start clock: %ld", clk_startframe));
 
-    if (no_zlib) {
-        iflg |= ZMBV_INIT_FLAG_NOZLIB;
-    }
+    /* Rebuild the codec flags for every recording so disabling uncompressed
+     * mode after an earlier recording restores normal zlib compression. */
+    iflg = no_zlib ? ZMBV_INIT_FLAG_NOZLIB : ZMBV_INIT_FLAG_NONE;
     LOG(("zmbvdrv_save using compression level %d", complevel));
 
     zmbvdrv_init_video(screenshot);
@@ -793,11 +827,14 @@ static int zmbvdrv_save(screenshot_t *screenshot, const char *filename)
     segment_total_frames = 0;
     segment_count_value = 0;
     segment_active_index = -1;
+    segment_rotation_pending = 0;
     snprintf(segment_base_path, sizeof(segment_base_path), "%s", filename);
     {
         char first_path[ZMBV_SEGMENT_PATH_LEN];
+        uint64_t start_cycles = screenshot_recording_emulated_cycles_now();
+        uint64_t start_ticks = zmbvdrv_host_ticks_now();
         if (zmbvdrv_segment_path(0, first_path, sizeof(first_path)) < 0 ||
-            zmbvdrv_segment_begin(0, first_path) < 0) {
+            zmbvdrv_segment_begin(0, first_path, start_cycles, start_ticks) < 0) {
             log_error(LOG_DEFAULT, "zmbvdrv: cannot initialize recording segment metadata");
             if (zavi != NULL) {
                 zmbv_avi_stop(zavi);
@@ -829,8 +866,9 @@ static int zmbvdrv_close(screenshot_t *screenshot)
     if (video_work_buffer != NULL) { free(video_work_buffer); video_work_buffer = NULL; }
     zmbv_codec_free(zcodec);
 
+    segment_rotation_pending = 0;
     if (segment_active_index >= 0) {
-        if (zmbvdrv_segment_finalize_current(0) != 0) {
+        if (zmbvdrv_segment_finalize_current(0, 0, 0, 0) != 0) {
             zmbvdrv_note_incomplete("avi_finalize_failed");
         }
     } else if (zavi != NULL) {
@@ -861,6 +899,13 @@ static int zmbvdrv_record(screenshot_t *screenshot)
         zmbvdrv_init_file();
     }
 
+    if (segment_rotation_pending) {
+        if (zmbvdrv_segment_rotate() < 0) {
+            LOG(("FATAL: can't rotate AVI segment before screen #%d", frameno));
+            return -1;
+        }
+    }
+
     clk_last_video_frame = clk_this_video_frame;
     clk_this_video_frame = maincpu_clk;
 
@@ -881,7 +926,8 @@ static int zmbvdrv_record(screenshot_t *screenshot)
 
     zmbvdrv_fill_rgb_image(screenshot);
 
-    flags = ((frameno % KEYFRAME_INTERVAL == 0) ? ZMBV_PREP_FLAG_KEYFRAME : ZMBV_PREP_FLAG_NONE);
+    flags = ((keyframe_interval <= 1 || (frameno % keyframe_interval) == 0)
+             ? ZMBV_PREP_FLAG_KEYFRAME : ZMBV_PREP_FLAG_NONE);
 
     frameno++;
 
@@ -919,10 +965,10 @@ static int zmbvdrv_record(screenshot_t *screenshot)
     }
     if (segment_limit_bytes > 0 && zavi != NULL &&
         zmbv_avi_size(zavi) >= segment_limit_bytes) {
-        if (zmbvdrv_segment_rotate() < 0) {
-            LOG(("FATAL: can't rotate AVI segment after screen #%d", frameno));
-            goto quit;
-        }
+        /* Defer rotation to the next video frame.  Audio encoded after this
+         * frame stays in the current segment, and stopping here finalizes
+         * one complete segment instead of creating an empty trailing one. */
+        segment_rotation_pending = 1;
     }
     ret = 0;
 quit:
