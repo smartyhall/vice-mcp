@@ -854,7 +854,26 @@ static int zmbvdrv_close(screenshot_t *screenshot)
     zmbv_codec_free(zcodec);
 
     if (segment_active_index >= 0) {
-        if (zmbvdrv_segment_finalize_current(0) != 0) {
+        zmbv_recording_segment_t *record = &segment_records[segment_active_index];
+        if (record->index > 0 && record->frames == 0 && record->audio_samples == 0) {
+            /* Size rotation after the final video frame opened the next AVI,
+             * but no frame or audio sample was written to it before stop.
+             * Drop this empty trailing segment rather than reporting a
+             * zero-frame file. Existing earlier segments are unchanged. */
+            if (zavi != NULL) {
+                (void)zmbv_avi_stop(zavi);
+                zavi = NULL;
+            }
+            if (archdep_remove(record->path) != 0) {
+                zmbvdrv_note_incomplete("segment_empty_cleanup_failed");
+            } else {
+                log_message(LOG_DEFAULT,
+                            "zmbvdrv: dropped empty trailing AVI segment %d: %s",
+                            record->index, record->path);
+            }
+            segment_count_value = record->index;
+            segment_active_index = -1;
+        } else if (zmbvdrv_segment_finalize_current(0) != 0) {
             zmbvdrv_note_incomplete("avi_finalize_failed");
         }
     } else if (zavi != NULL) {
