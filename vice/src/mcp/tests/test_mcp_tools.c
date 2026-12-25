@@ -31,6 +31,11 @@
 #define MCP_ERROR_NOT_IMPLEMENTED  -32000
 #define MCP_ERROR_RECORDING_FAILED -32005
 
+/* Sound playback-suppression query used by recording tests. */
+extern void sound_set_recording_playback_suppression(int enable);
+extern int sound_get_recording_playback_suppression(void);
+extern int sound_is_recording_playback_suppressed(void);
+
 /* MCP tool function declarations */
 extern cJSON* mcp_tool_ping(cJSON *params);
 extern cJSON* mcp_tools_dispatch(const char *tool_name, cJSON *params);
@@ -11021,6 +11026,12 @@ TEST(recording_tools_are_advertised)
     ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "boolean");
     ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(prop, "default")));
     ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "x-requires-keyframe-interval")->valueint, 1);
+
+    prop = cJSON_GetObjectItem(props, "suppress_playback");
+    ASSERT_NOT_NULL(prop);
+    ASSERT_STR_EQ(cJSON_GetObjectItem(prop, "type")->valuestring, "boolean");
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(prop, "default")));
+    ASSERT_INT_EQ(cJSON_GetObjectItem(prop, "x-accelerated-recording-only")->valueint, 1);
     cJSON_Delete(response);
 }
 
@@ -11095,6 +11106,102 @@ TEST(recording_start_propagates_overwrite_policy)
     cJSON_Delete(response);
     mcp_tool_recording_stop(NULL);
 
+    test_canvas_reset(0);
+    test_recording_reset();
+}
+
+TEST(recording_start_suppresses_playback_explicitly_and_restores)
+{
+    const char *path = "./vice_mcp_recording_suppress.avi";
+    cJSON *params, *response, *accel;
+    FILE *f;
+
+    test_recording_reset();
+    test_resources_reset();
+    test_canvas_reset(1);
+
+    /* Default stays ordinary: explicit opt-in only. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 0);
+    cJSON_Delete(response);
+    f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("stand-in", f);
+    fclose(f);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    cJSON_Delete(response);
+    remove(path);
+
+    /* Explicit true is reported by start/status and cleared by stop. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    cJSON_AddBoolToObject(params, "suppress_playback", 1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 1);
+    ASSERT_INT_EQ(sound_is_recording_playback_suppressed(), 1);
+
+    response = mcp_tool_recording_status(NULL);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    cJSON_Delete(response);
+
+    f = fopen(path, "wb");
+    ASSERT_NOT_NULL(f);
+    fputs("stand-in", f);
+    fclose(f);
+    response = mcp_tool_recording_stop(NULL);
+    ASSERT_INT_EQ(response_code(response), 0);
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression")));
+    ASSERT_TRUE(!cJSON_IsTrue(cJSON_GetObjectItem(response, "playback_suppression_active")));
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 0);
+    ASSERT_INT_EQ(sound_is_recording_playback_suppressed(), 0);
+    remove(path);
+
+    /* Invalid type is rejected before recording starts. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    cJSON_AddStringToObject(params, "suppress_playback", "yes");
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_INT_EQ(response_code(response), MCP_ERROR_INVALID_PARAMS);
+    cJSON_Delete(response);
+
+    /* A failed start does not leave the mode stuck on. */
+    params = recording_start_request("ZMBV", "AVI", path, 1);
+    cJSON_AddBoolToObject(params, "suppress_playback", 1);
+    test_recording_set_save_failure(1);
+    response = mcp_tool_recording_start(params);
+    cJSON_Delete(params);
+    ASSERT_TRUE(response_code(response) != 0);
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(sound_get_recording_playback_suppression(), 0);
+    test_recording_set_save_failure(0);
+
+    /* Capabilities advertise the explicit option and scope. */
+    response = mcp_tool_recording_capabilities(NULL);
+    ASSERT_NOT_NULL(response);
+    accel = cJSON_GetObjectItem(response, "accelerated_recording");
+    ASSERT_NOT_NULL(accel);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(accel, "playback_suppression_supported")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(accel, "playback_suppression_default")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(accel, "playback_suppression_parameter")->valuestring,
+                  "suppress_playback");
+    ASSERT_NOT_NULL(cJSON_GetObjectItem(accel, "playback_suppression_scope"));
+    cJSON_Delete(response);
+
+    remove(path);
     test_canvas_reset(0);
     test_recording_reset();
 }
@@ -12198,6 +12305,7 @@ int main(void)
     RUN_TEST(recording_start_rejects_invalid_requests);
     RUN_TEST(recording_start_accepts_segment_bytes_and_rejects_invalid_values);
     RUN_TEST(recording_start_propagates_overwrite_policy);
+    RUN_TEST(recording_start_suppresses_playback_explicitly_and_restores);
     RUN_TEST(recording_stop_and_status_report_incomplete_reason);
     RUN_TEST(recording_start_selects_c128_display);
     RUN_TEST(recording_start_and_duplicate_start_refused);

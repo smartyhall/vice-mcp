@@ -592,6 +592,13 @@ cJSON* mcp_tool_recording_capabilities(cJSON *params)
             cJSON_AddStringToObject(accel, "sound_density_lock_scope",
                 "active movie recording keeps 48 kHz audio density tied to emulated "
                 "time at -speed > 100; normal and reduced speeds are unchanged");
+            cJSON_AddBoolToObject(accel, "playback_suppression_supported", 1);
+            cJSON_AddStringToObject(accel, "playback_suppression_parameter", "suppress_playback");
+            cJSON_AddStringToObject(accel, "playback_suppression_scope",
+                "explicit suppress_playback=true suspends host playback and waits only "
+                "while an active recording runs at -speed > 100; the recording stream "
+                "keeps full-density audio; playback returns at Speed <= 100 and on stop");
+            cJSON_AddBoolToObject(accel, "playback_suppression_default", 0);
             cJSON_AddBoolToObject(accel, "warp_recording_qualified", 0);
             cJSON_AddStringToObject(accel, "warp_note",
                 "warp mode skips movie frames and is not a preservation master");
@@ -718,6 +725,7 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     int keyframe_interval_specified = 0;
     int zmbv_no_compression = 0;
     int zmbv_no_compression_specified = 0;
+    int suppress_playback = 0;
     int result;
     char err[1200];
     char resource_name[64];
@@ -803,6 +811,14 @@ cJSON* mcp_tool_recording_start(cJSON *params)
             }
             zmbv_no_compression = cJSON_IsTrue(item) ? 1 : 0;
             zmbv_no_compression_specified = 1;
+        }
+        item = cJSON_GetObjectItem(params, "suppress_playback");
+        if (item != NULL) {
+            if (!cJSON_IsBool(item)) {
+                return mcp_error(MCP_ERROR_INVALID_PARAMS,
+                                 "suppress_playback must be a boolean");
+            }
+            suppress_playback = cJSON_IsTrue(item) ? 1 : 0;
         }
     }
 
@@ -978,9 +994,11 @@ cJSON* mcp_tool_recording_start(cJSON *params)
         changed_audio_codec = 1;
     }
 
-    log_message(mcp_tools_log, "Starting native recording: driver=%s container=%s path=%s overwrite=%d",
-                drv->name, fmt ? fmt->name : "(default)", path, overwrite);
+    log_message(mcp_tools_log,
+                "Starting native recording: driver=%s container=%s path=%s overwrite=%d suppress_playback=%d",
+                drv->name, fmt ? fmt->name : "(default)", path, overwrite, suppress_playback);
 
+    sound_set_recording_playback_suppression(suppress_playback);
     result = screenshot_save(drv->name, path, canvas);
     if (result < 0 || !screenshot_is_recording()) {
         if (result >= 0) {
@@ -1046,6 +1064,9 @@ cJSON* mcp_tool_recording_start(cJSON *params)
         cJSON_AddStringToObject(response, "audio_codec_name", cur_audio_name);
     }
     cJSON_AddBoolToObject(response, "lossless", recording_driver_is_lossless(drv->name));
+    cJSON_AddBoolToObject(response, "playback_suppression", suppress_playback ? 1 : 0);
+    cJSON_AddBoolToObject(response, "playback_suppression_active",
+                          sound_is_recording_playback_suppressed() ? 1 : 0);
     cJSON_AddBoolToObject(response, "warp_mode_at_start", stats.warp_mode_at_start ? 1 : 0);
     cJSON_AddNumberToObject(response, "started_unix_s", (double)stats.started_unix_s);
     cJSON_AddNumberToObject(response, "emulated_cycles_start", (double)stats.emulated_cycles_start);
@@ -1063,6 +1084,7 @@ cJSON* mcp_tool_recording_start(cJSON *params)
     return response;
 
 restore_and_fail:
+    sound_set_recording_playback_suppression(0);
     if (changed_format && prefix != NULL && old_format != NULL) {
         snprintf(resource_name, sizeof(resource_name), "%sFormat", prefix);
         resources_set_string(resource_name, old_format);
@@ -1106,6 +1128,7 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     screenshot_recording_get_stats(&stats);
     snprintf(path, sizeof(path), "%s", stats.filename);
     screenshot_stop_recording();
+    sound_set_recording_playback_suppression(0);
     screenshot_recording_get_stats(&stats);
     cycles_elapsed = recording_cycles_elapsed(&stats);
     file_exists = (path[0] != '\0' && archdep_stat(path, &file_size, &isdir) == 0 && !isdir);
@@ -1133,6 +1156,10 @@ cJSON* mcp_tool_recording_stop(cJSON *params)
     }
     cJSON_AddStringToObject(response, "status", "stopped");
     cJSON_AddBoolToObject(response, "active", 0);
+    cJSON_AddBoolToObject(response, "playback_suppression",
+                          sound_get_recording_playback_suppression() ? 1 : 0);
+    cJSON_AddBoolToObject(response, "playback_suppression_active",
+                          sound_is_recording_playback_suppressed() ? 1 : 0);
     cJSON_AddStringToObject(response, "driver", stats.driver);
     cJSON_AddStringToObject(response, "path", path);
     display = recording_current_display();
@@ -1209,6 +1236,10 @@ cJSON* mcp_tool_recording_status(cJSON *params)
     }
     cJSON_AddStringToObject(response, "status", "ok");
     cJSON_AddBoolToObject(response, "active", stats.active ? 1 : 0);
+    cJSON_AddBoolToObject(response, "playback_suppression",
+                          sound_get_recording_playback_suppression() ? 1 : 0);
+    cJSON_AddBoolToObject(response, "playback_suppression_active",
+                          sound_is_recording_playback_suppressed() ? 1 : 0);
     cJSON_AddStringToObject(response, "display", display);
     cJSON_AddNumberToObject(response, "canvas_number", canvas_number);
     cJSON_AddBoolToObject(response, "warp_mode", stats.warp_mode ? 1 : 0);

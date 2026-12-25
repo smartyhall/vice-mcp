@@ -592,6 +592,7 @@ void screenshot_stop_recording(void)
         drv->close(NULL);
     }
     sound_set_recording_density_lock(0);
+    sound_set_recording_playback_suppression(0);
 }
 
 int screenshot_is_recording(void)

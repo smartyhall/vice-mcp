@@ -420,7 +420,11 @@ void test_vsync_frame(void)
 
 /* Vsync warp mode stubs - WarpMode is not a VICE resource, uses vsync API */
 static int stub_warp_mode = 0;
+static int stub_recording_suppression = 0;
 void sound_set_recording_density_lock(int enable) { (void)enable; }
+void sound_set_recording_playback_suppression(int enable) { stub_recording_suppression = enable ? 1 : 0; }
+int sound_get_recording_playback_suppression(void) { return stub_recording_suppression; }
+int sound_is_recording_playback_suppressed(void) { return stub_recording_suppression; }
 void vsync_set_warp_mode(int val) { stub_warp_mode = val ? 1 : 0; }
 int vsync_get_warp_mode(void) { return stub_warp_mode; }
 
@@ -862,6 +866,7 @@ void test_recording_reset(void)
     memset(&test_soundmovie_stats, 0, sizeof(test_soundmovie_stats));
     test_zmbv_segment_bytes = 0;
     test_zmbv_overwrite = 0;
+    stub_recording_suppression = 0;
 }
 
 void test_recording_set_incomplete(int incomplete, const char *reason)

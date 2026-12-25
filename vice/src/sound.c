@@ -915,6 +915,12 @@ static double speed_percent;
 /* When a movie recording is active, keep 48 kHz audio sample density tied to
  * emulated time even if the emulator runs at -speed > 100. */
 static int recording_density_lock;
+/* Explicit opt-in: while recording at -speed > 100, write full-density audio
+ * only to the recording stream and suspend the host playback device so it
+ * cannot pace the accelerated emulator.  Normal/accepted playback stays on. */
+static int recording_playback_suppression;
+/* Track one suspend per suppression interval; some devices cannot pause. */
+static int recording_playback_suspension_attempted;
 
 /* Flag: Is warp mode enabled?  */
 static int warp_mode_enabled;
@@ -1501,9 +1507,16 @@ void sound_reset(void)
 }
 
 /* flush all generated samples from buffer to sounddevice. */
+static bool recording_playback_suppressed_now(void)
+{
+    return recording_density_lock && recording_playback_suppression &&
+           speed_percent > 100.0;
+}
+
 bool sound_flush(void)
 {
     int c, i, nr, space;
+    int suppress_playback = 0;
 
     /*
      * It's possible when changing settings via UI to end up
@@ -1567,7 +1580,22 @@ bool sound_flush(void)
         goto done;
     }
 
-    sound_resume();
+    /* Explicit accelerated-recording playback suppression: keep the full
+     * recording stream, but do not write those samples to the host playback
+     * device and do not wait for its buffer space.  Without a recording
+     * stream this falls back to ordinary playback instead of discarding
+     * samples. */
+    if (!warp_mode_enabled && snddata.recdev != NULL &&
+        recording_playback_suppressed_now()) {
+        suppress_playback = 1;
+        if (!recording_playback_suspension_attempted) {
+            sound_suspend();
+            recording_playback_suspension_attempted = 1;
+        }
+    } else {
+        recording_playback_suspension_attempted = 0;
+        sound_resume();
+    }
 
 #if 0
     /* FIXME: This code does not make sense - whatever it is trying to do does
@@ -1608,49 +1636,61 @@ bool sound_flush(void)
      * The 'push against the audio device' sync method depends on this.
      */
 
-    while (!warp_mode_enabled) {
+    if (suppress_playback) {
+        /* Full-density recording stream only; no host playback write or wait. */
+        mainlock_yield_begin();
+        if (snddata.recdev->write(snddata.buffer, nr * snddata.sound_output_channels)) {
+            sound_error("write to recording device failed.");
 
-        if (snddata.playdev->bufferspace) {
-            space = snddata.playdev->bufferspace();
-        } else {
-            /* We are using a blocking driver like simple pulse - write everything we have. */
-            space = nr;
+            mainlock_yield_end();
+            goto done;
         }
+        mainlock_yield_end();
+    } else {
+        while (!warp_mode_enabled) {
 
-        space -= space % snddata.fragsize;
-
-        if (space) {
-            if (nr > space) {
-                /* Write as much as we can */
-                nr = space;
+            if (snddata.playdev->bufferspace) {
+                space = snddata.playdev->bufferspace();
+            } else {
+                /* We are using a blocking driver like simple pulse - write everything we have. */
+                space = nr;
             }
 
-            mainlock_yield_begin();
+            space -= space % snddata.fragsize;
 
-            /* Flush buffer, all channels are already mixed into it. */
-            if (snddata.playdev->write(snddata.buffer, nr * snddata.sound_output_channels)) {
-                sound_error("write to sound device failed.");
+            if (space) {
+                if (nr > space) {
+                    /* Write as much as we can */
+                    nr = space;
+                }
 
-                mainlock_yield_end();
-                goto done;
-            }
+                mainlock_yield_begin();
 
-            if (snddata.recdev) {
-                if (snddata.recdev->write(snddata.buffer, nr * snddata.sound_output_channels)) {
+                /* Flush buffer, all channels are already mixed into it. */
+                if (snddata.playdev->write(snddata.buffer, nr * snddata.sound_output_channels)) {
                     sound_error("write to sound device failed.");
 
                     mainlock_yield_end();
                     goto done;
                 }
+
+                if (snddata.recdev) {
+                    if (snddata.recdev->write(snddata.buffer, nr * snddata.sound_output_channels)) {
+                        sound_error("write to sound device failed.");
+
+                        mainlock_yield_end();
+                        goto done;
+                    }
+                }
+
+                /* Successful write to audio device, exit loop. */
+                mainlock_yield_end();
+                break;
             }
 
-            /* Successful write to audio device, exit loop. */
-            mainlock_yield_end();
-            break;
+            /* We can't write yet, try again after a minimal sleep. */
+            mainlock_yield_and_sleep(tick_per_second() / 1000);
         }
-
-        /* We can't write yet, try again after a minimal sleep. */
-        mainlock_yield_and_sleep(tick_per_second() / 1000);
     }
 
     snddata.bufptr -= nr;
@@ -1669,8 +1709,9 @@ bool sound_flush(void)
 
 done:
 
-    /* Use the host clock to pace emulation while low-speed playback is muted. */
-    if (sound_not_sensible_speed_to_play()) {
+    /* Host-clock pacing is required while low-speed playback is muted or while
+     * accelerated-recording playback suppression bypasses the audio device. */
+    if (suppress_playback || sound_not_sensible_speed_to_play()) {
         return true;
     }
 
@@ -1872,9 +1913,35 @@ void sound_set_recording_density_lock(int enable)
         return;
     }
     recording_density_lock = new_lock;
+    if (!new_lock) {
+        recording_playback_suspension_attempted = 0;
+    }
     if (speed_percent > 100) {
         sid_state_changed = TRUE;
     }
+}
+
+void sound_set_recording_playback_suppression(int enable)
+{
+    int new_value = enable ? 1 : 0;
+
+    if (recording_playback_suppression == new_value) {
+        return;
+    }
+    recording_playback_suppression = new_value;
+    if (!new_value) {
+        recording_playback_suspension_attempted = 0;
+    }
+}
+
+int sound_get_recording_playback_suppression(void)
+{
+    return recording_playback_suppression;
+}
+
+int sound_is_recording_playback_suppressed(void)
+{
+    return (!warp_mode_enabled && recording_playback_suppressed_now()) ? 1 : 0;
 }
 
 void sound_set_warp_mode(int value)

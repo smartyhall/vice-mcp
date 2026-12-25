@@ -984,12 +984,24 @@ The reply also includes `zmbv_keyframe_interval_min` (1),
 (100000), `zmbv_no_compression_default` (false) and
 `zmbv_no_compression_requires_keyframe_interval` (1), plus
 `accelerated_recording` (`sound_density_lock`, `sound_density_lock_scope`,
+`playback_suppression_supported`, `playback_suppression_parameter`,
+`playback_suppression_scope`, `playback_suppression_default`,
 `warp_recording_qualified` and `warp_note`).
 During an active recording, a configured emulation speed above 100% keeps
 48 kHz audio sample density tied to emulated time. Normal (100%) and reduced
 (below 100%) speeds keep their ordinary audio timing behavior, and stopping
-the recording restores the configured speed's normal behavior. Warp mode
-still skips movie frames and is not a preservation master.
+the recording restores the configured speed's normal behavior.
+
+With a real-time playback backend such as ALSA, PulseAudio or Windows waveOut,
+full-density recording audio would otherwise be written to the playback device
+and pace the emulator back to about 100%. Pass `suppress_playback: true` to
+`vice.recording.start` to suspend host playback explicitly while the active
+recording runs above 100% speed. The recording stream still receives every
+full-density PCM sample; audio is not resampled, muted into the file or
+discarded. At Speed <= 100% the normal playback path resumes, and stopping the
+recording clears the mode and reopens ordinary playback. Without a recording
+stream the mode falls back to ordinary playback instead of discarding samples.
+Warp mode still skips movie frames and is not a preservation master.
 
 #### `vice.recording.start`
 Start recording to an explicit output file. One recording can be active at a
@@ -1011,11 +1023,13 @@ tool.
 | `overwrite` | boolean | | Replace an existing output file (default: false) |
 | `keyframe_interval` | number | | ZMBV AVI only: maximum frames between keyframes (min 1, default 300, max 100000; 1 makes every frame a keyframe) |
 | `zmbv_no_compression` | boolean | | ZMBV AVI only: store keyframes without zlib compression (default false; requires `keyframe_interval: 1`) |
+| `suppress_playback` | boolean | | Suspend host playback pacing only while this recording runs at Speed > 100% (default false); recording audio stays full-density PCM, playback returns at Speed <= 100% and after stop |
 | `display` | string | | Display to capture: `vicii` (default main display) or `vdc` (x128 only); see `machine.available_displays` in capabilities |
 
 Reply: `status` (`recording`), `active`, `driver`, `path`, `display`,
 `canvas_number`, `container`, `video_codec`, `video_codec_name`,
-`audio_codec`, `audio_codec_name`, `lossless`, `warp_mode_at_start`,
+`audio_codec`, `audio_codec_name`, `lossless`, `playback_suppression`,
+`playback_suppression_active`, `warp_mode_at_start`,
 `started_unix_s`, `emulated_cycles_start`, `machine`, and `warning` when
 warp mode is already active. `machine` includes `display`,
 `canvas_number` and `available_displays` (id, canvas number, default flag and
@@ -1027,7 +1041,8 @@ driver fails to start.
 #### `vice.recording.stop`
 Stop and finalize the active recording (close codecs, write the container
 trailer and release the audio stream). No parameters. Reply: `status`
-(`stopped`), `active`, `driver`, `path`, `display`, `canvas_number`, `bytes`,
+(`stopped`), `active`, `playback_suppression`, `playback_suppression_active`,
+`driver`, `path`, `display`, `canvas_number`, `bytes`,
 `frames_submitted`,
 `frames_recorded`, `frames_skipped_warp`, `frames_failed`,
 `emulated_cycles_elapsed`, `host_elapsed_s`, `incomplete`,
@@ -1054,9 +1069,9 @@ reported as an error, and changed driver resources are restored.
 
 #### `vice.recording.status`
 Return recording state and diagnostics. No parameters. The top-level reply
-includes `display`, `canvas_number` and `machine` (with the same selected
-display fields as start/stop), plus the measured, calculated, estimated and
-unavailable groups. Reply groups values by how they were obtained:
+includes `playback_suppression`, `playback_suppression_active`, `display`,
+`canvas_number` and `machine` (with the same selected display fields as
+start/stop), plus the measured, calculated, estimated and unavailable groups. Reply groups values by how they were obtained:
 
 * `measured`: `host_elapsed_s`, `emulated_cycles_start`,
   `emulated_cycles_now`, `emulated_cycles_elapsed` (monotonic across machine

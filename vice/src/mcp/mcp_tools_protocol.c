@@ -556,6 +556,13 @@ cJSON* mcp_tool_tools_list(cJSON *params)
                 cJSON_AddNumberToObject(prop, "x-requires-keyframe-interval", 1);
             }
             cJSON_AddItemToObject(props, "zmbv_no_compression", prop);
+            prop = mcp_prop_boolean(
+                "Explicitly suspend host playback pacing while this recording runs at Speed > 100% (default false). Recording audio keeps full 48 kHz emulated-time density without resampling or discard. Ordinary playback returns at Speed <= 100% and when recording stops.");
+            if (prop != NULL) {
+                cJSON_AddBoolToObject(prop, "default", 0);
+                cJSON_AddNumberToObject(prop, "x-accelerated-recording-only", 1);
+            }
+            cJSON_AddItemToObject(props, "suppress_playback", prop);
             mcp_add_display_prop(props);
             required = cJSON_CreateArray();
             cJSON_AddItemToArray(required, cJSON_CreateString("path"));

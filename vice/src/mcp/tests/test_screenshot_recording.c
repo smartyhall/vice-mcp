@@ -154,10 +154,26 @@ void vsync_on_vsync_do(vsync_callback_func_t callback_func, void *callback_param
 }
 
 static int test_recording_density_lock = 0;
+static int test_recording_playback_suppression = 0;
 
 void sound_set_recording_density_lock(int enable)
 {
     test_recording_density_lock = enable ? 1 : 0;
+}
+
+void sound_set_recording_playback_suppression(int enable)
+{
+    test_recording_playback_suppression = enable ? 1 : 0;
+}
+
+int sound_get_recording_playback_suppression(void)
+{
+    return test_recording_playback_suppression;
+}
+
+int sound_is_recording_playback_suppressed(void)
+{
+    return test_recording_playback_suppression;
 }
 
 int resources_get_string(const char *name, const char **value_return)
@@ -369,6 +385,7 @@ static void reset_state(void)
     fake_current_path[0] = '\0';
     fake_save_filename[0] = '\0';
     test_warp_mode = 0;
+    test_recording_playback_suppression = 0;
     test_tick = 1000000;
     test_tick64 = 1000000000ULL;
     maincpu_clk = 0;
@@ -395,6 +412,8 @@ static void test_reopen_uses_stable_arguments(void)
     reset_state();
     maincpu_clk = 1000;
     CHECK(test_recording_density_lock == 0);
+    CHECK(test_recording_playback_suppression == 0);
+    sound_set_recording_playback_suppression(1);
     CHECK(screenshot_save("ZMBV", test_master, (struct video_canvas_s *)&test_canvas_storage) == 0);
     CHECK(screenshot_is_recording() == 1);
     CHECK(test_recording_density_lock == 1);
@@ -402,6 +421,7 @@ static void test_reopen_uses_stable_arguments(void)
     screenshot_stop_recording();
     CHECK(screenshot_is_recording() == 0);
     CHECK(test_recording_density_lock == 0);
+    CHECK(test_recording_playback_suppression == 0);
 
     /* Exercise screenshot_try_reopen() with its aliased saved names. */
     reopen = 1;
