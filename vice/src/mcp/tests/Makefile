@@ -23,7 +23,7 @@ OBJS = test_mcp_tools.o vice_stubs.o
 
 .PHONY: all test clean
 
-all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi
+all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi test_soundmovie
 
 $(LIBMCP):
 	@if [ -f "$(TOP_BUILDDIR)/src/mcp/Makefile" ]; then \
@@ -49,6 +49,10 @@ test_ffmpegexedrv: test_ffmpegexedrv.o coproc.o
 test_zmbv_avi: test_zmbv_avi.o zmbv_avi.o
 	$(CC) $(LDFLAGS) test_zmbv_avi.o zmbv_avi.o -o $@
 
+# Soundmovie audio-buffer regressions include soundmovie.c directly.
+test_soundmovie: test_soundmovie.o
+	$(CC) $(LDFLAGS) test_soundmovie.o $(LDLIBS) -o $@
+
 zmbv_avi.o: ../../lib/libzmbv/zmbv_avi.c ../../lib/libzmbv/zmbv_avi.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../lib/libzmbv -c $< -o $@
 
@@ -60,13 +64,15 @@ coproc.o: ../../arch/shared/coproc.c
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi
+test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi test_soundmovie
 	./test_mcp_tools
 	./test_screenshot_recording
 	./test_ffmpegexedrv
 	./test_zmbv_avi
+	./test_soundmovie
 
 clean:
 	rm -f $(OBJS) test_mcp_tools test_screenshot_recording.o test_screenshot_recording \
 		test_ffmpegexedrv.o coproc.o test_ffmpegexedrv \
-		test_zmbv_avi.o zmbv_avi.o test_zmbv_avi
+		test_zmbv_avi.o zmbv_avi.o test_zmbv_avi \
+		test_soundmovie.o test_soundmovie

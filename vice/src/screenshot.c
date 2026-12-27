@@ -573,6 +573,10 @@ void screenshot_stop_recording(void)
     recording_stats.emulated_cycles_now = screenshot_recording_clock_now();
     recording_stats.host_elapsed_ticks = screenshot_recording_host_elapsed_ticks();
     recording_stats.host_elapsed_s = screenshot_recording_host_elapsed();
+    /* Flush partial audio buffers into the active segment before the driver
+     * finalizes it.  Otherwise the legitimate tail samples are dropped and a
+     * trailing segment can be finalized without any audio stream. */
+    sound_recording_flush_pending();
     {
         char detail[SCREENSHOT_RECORDING_EVENT_DETAIL_LEN];
         snprintf(detail, sizeof(detail), "recorded=%llu skipped_warp=%llu failed=%llu",

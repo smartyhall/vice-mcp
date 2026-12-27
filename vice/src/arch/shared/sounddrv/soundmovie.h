@@ -58,4 +58,9 @@ int soundmovie_start(soundmovie_funcs_t *funcs);
 int soundmovie_stop(void);
 void soundmovie_get_stats(soundmovie_stats_t *stats);
 
+/* Encode any samples waiting in the partial movie audio buffer.  Called at
+ * recording stop before the output file is finalized, so the legitimate tail
+ * samples are kept instead of discarded. */
+void soundmovie_flush(void);
+
 #endif

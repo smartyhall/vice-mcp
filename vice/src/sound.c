@@ -52,6 +52,7 @@
 #include "monitor.h"
 #include "resources.h"
 #include "sound.h"
+#include "sounddrv/soundmovie.h"
 #include "types.h"
 #include "uiapi.h"
 #include "util.h"
@@ -1919,6 +1920,28 @@ void sound_set_recording_density_lock(int enable)
     if (speed_percent > 100) {
         sid_state_changed = TRUE;
     }
+}
+
+/* Flush audio generated up to a recording stop into the recording stream.
+ * sound_flush() writes only whole fragments to devices and soundmovie_write()
+ * encodes only whole movie audio buffers; without this the partial tail is
+ * lost when the recording closes (short recordings, and a rotated segment
+ * that stops before a full audio chunk is encoded, then have too few samples
+ * or no audio stream at all).  The samples stay in snddata.buffer for normal
+ * playback; only the recording copy is flushed here. */
+void sound_recording_flush_pending(void)
+{
+    if (snddata.recdev != NULL && snddata.recdev->write != NULL &&
+        snddata.buffer != NULL && snddata.bufptr > 0) {
+        mainlock_yield_begin();
+        if (snddata.recdev->write(snddata.buffer,
+                                  snddata.bufptr * snddata.sound_output_channels) != 0) {
+            log_warning(sound_log,
+                        "write to recording device failed during stop flush.");
+        }
+        mainlock_yield_end();
+    }
+    soundmovie_flush();
 }
 
 void sound_set_recording_playback_suppression(int enable)

@@ -581,6 +581,11 @@ static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
     int ret = 0;
     uint64_t written_bytes = 0;
 
+    if (zavi == NULL) {
+        audio_in->used = 0;
+        return -1;
+    }
+
     clk_last_audio_frame = clk_this_audio_frame;
     clk_this_audio_frame = maincpu_clk;
 

@@ -72,6 +72,27 @@ int soundmovie_stop(void)
     return 0;
 }
 
+/* Encode the partial movie audio buffer.  soundmovie_write() only calls
+ * encode when the buffer is full, so samples generated before a stop would
+ * otherwise stay in the buffer and be lost when the movie file is finalized.
+ * They are legitimate emulated output; encode them as a shorter chunk. */
+void soundmovie_flush(void)
+{
+    if ((funcs == NULL) || (funcs->encode == NULL)) {
+        return;
+    }
+    if ((buffer == NULL) || (buffer->size == 0) || (buffer->used <= 0)) {
+        return;
+    }
+    if (movie_stats.channels > 0) {
+        movie_stats.samples_encoded += (uint64_t)(buffer->used / movie_stats.channels);
+    }
+    movie_stats.encode_calls++;
+    movie_stats.last_encode_cycle = (uint64_t)maincpu_clk;
+    funcs->encode(buffer);
+    buffer->used = 0;
+}
+
 static int soundmovie_init(const char *param, int *speed, int *fragsize, int *fragnr, int *channels)
 {
     movie_stats.sample_rate = *speed;
