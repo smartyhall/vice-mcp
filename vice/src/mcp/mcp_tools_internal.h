@@ -85,6 +85,11 @@ extern int mcp_tool_name_matches(const char *canonical_name, const char *request
  *  @return JSON object or NULL on catastrophic OOM. */
 extern cJSON *mcp_error(int code, const char *message);
 
+/** @brief Resolve the optional "display" parameter ("vicii" or "vdc")
+ *  for display and recording tools. Returns the canvas number and sets
+ *  *used to the screen's chip name, or returns -1 with *error set. */
+extern int mcp_display_select(cJSON *params, const char **used, const char **error);
+
 /** @brief Create empty JSON Schema object (no parameters). */
 extern cJSON *mcp_schema_empty(void);
 

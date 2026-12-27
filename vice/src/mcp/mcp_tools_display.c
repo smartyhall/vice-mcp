@@ -90,7 +90,7 @@ char *mcp_base64_encode(const uint8_t *data, size_t input_length, size_t *output
  * main screen: x128's VIC-II, canvas 0 elsewhere. Returns the canvas number
  * and sets *used to the name of the screen's chip; or returns -1 with
  * *error set. */
-static int mcp_display_select(cJSON *params, const char **used, const char **error)
+int mcp_display_select(cJSON *params, const char **used, const char **error)
 {
     cJSON *item = cJSON_GetObjectItem(params, "display");
     int c128 = (machine_class == VICE_MACHINE_C128);
