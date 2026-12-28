@@ -350,6 +350,13 @@ static int zmbvdrv_segment_rotate(void)
         zmbvdrv_note_incomplete("segment_destination_exists");
         return -1;
     }
+    /* Flush audio fragments already buffered in the movie encoder into the
+     * segment that is about to close.  soundmovie_write() only encodes full
+     * buffers, so without this a short segment could be finalized with an
+     * audio stream that has no samples while the next segment receives audio
+     * generated before the rotation.  The pending sound fragment in sound.c
+     * stays untouched for playback and for the next segment. */
+    soundmovie_flush();
     if (zmbvdrv_segment_finalize_current(1, 1, cycles, ticks) != 0) {
         zmbvdrv_note_incomplete("segment_finalize_failed");
         return -1;
