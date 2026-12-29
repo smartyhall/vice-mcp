@@ -470,6 +470,10 @@ static void test_stop_flushes_audio_before_driver_close(void)
     CHECK(test_sound_flush_order == 1);
     CHECK(test_driver_close_order == 2);
     CHECK(test_recording_density_lock == 0);
+    /* A repeated stop must not flush or finalize the recording a second time. */
+    screenshot_stop_recording();
+    CHECK(test_sound_flush_calls == 1);
+    CHECK(fake_close_calls == 1);
     reset_state();
 }
 

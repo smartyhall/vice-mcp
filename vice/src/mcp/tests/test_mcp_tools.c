@@ -1847,6 +1847,8 @@ TEST(frame_advance_timeout_pauses_and_disarms_the_frame)
     ASSERT_INT_EQ(item->valueint, 0);
     ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "stopped_early")));
     ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "operation_pending")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "emulator_paused")));
     ASSERT_TRUE(ui_pause_active());
     cJSON_Delete(response);
     ASSERT_INT_EQ(test_vsync_pending(), 1);

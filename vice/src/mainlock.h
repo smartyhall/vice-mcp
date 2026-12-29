@@ -51,9 +51,13 @@ void mainlock_obtain(void);
 void mainlock_release(void);
 
 bool mainlock_is_vice_thread(void);
+bool mainlock_is_locked(void);
 
 #define mainlock_assert_is_not_vice_thread() assert(!mainlock_is_vice_thread())
 #define mainlock_assert_is_vice_thread() assert(mainlock_is_vice_thread())
+/* True on the VICE thread (which owns the mainlock while it runs) and on a
+ * UI/MCP thread that has obtained the mainlock. */
+#define mainlock_assert_is_locked() assert(mainlock_is_locked())
 
 #else
 
@@ -66,9 +70,11 @@ bool mainlock_is_vice_thread(void);
 #define mainlock_release()
 
 #define mainlock_is_vice_thread() (true)
+#define mainlock_is_locked() (true)
 
 #define mainlock_assert_is_not_vice_thread()
 #define mainlock_assert_is_vice_thread()
+#define mainlock_assert_is_locked()
 
 #endif /* #ifdef USE_VICE_THREAD */
 

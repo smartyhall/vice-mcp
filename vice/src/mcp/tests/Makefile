@@ -23,7 +23,7 @@ OBJS = test_mcp_tools.o vice_stubs.o
 
 .PHONY: all test clean
 
-all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi test_soundmovie
+all: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi test_soundmovie test_recording_stop_thread
 
 $(LIBMCP):
 	@if [ -f "$(TOP_BUILDDIR)/src/mcp/Makefile" ]; then \
@@ -53,6 +53,14 @@ test_zmbv_avi: test_zmbv_avi.o zmbv_avi.o
 test_soundmovie: test_soundmovie.o
 	$(CC) $(LDFLAGS) test_soundmovie.o $(LDLIBS) -o $@
 
+# Recording stop flush thread-context regression: links real sound.c,
+# soundmovie.c and mainlock.c with the GTK build config (USE_VICE_THREAD) and
+# assertions enabled (no NDEBUG). Unused sound.c functions are discarded by
+# --gc-sections so the test needs no emulator stubs for them.
+test_recording_stop_thread.o: CFLAGS += -ffunction-sections -fdata-sections -pthread
+test_recording_stop_thread: test_recording_stop_thread.o
+	$(CC) $(LDFLAGS) -Wl,--gc-sections test_recording_stop_thread.o $(LDLIBS) -o $@
+
 zmbv_avi.o: ../../lib/libzmbv/zmbv_avi.c ../../lib/libzmbv/zmbv_avi.h
 	$(CC) $(CPPFLAGS) $(CFLAGS) -I../../lib/libzmbv -c $< -o $@
 
@@ -64,15 +72,17 @@ coproc.o: ../../arch/shared/coproc.c
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
 
-test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi test_soundmovie
+test: test_mcp_tools test_screenshot_recording test_ffmpegexedrv test_zmbv_avi test_soundmovie test_recording_stop_thread
 	./test_mcp_tools
 	./test_screenshot_recording
 	./test_ffmpegexedrv
 	./test_zmbv_avi
 	./test_soundmovie
+	./test_recording_stop_thread
 
 clean:
 	rm -f $(OBJS) test_mcp_tools test_screenshot_recording.o test_screenshot_recording \
 		test_ffmpegexedrv.o coproc.o test_ffmpegexedrv \
 		test_zmbv_avi.o zmbv_avi.o test_zmbv_avi \
-		test_soundmovie.o test_soundmovie
+		test_soundmovie.o test_soundmovie \
+		test_recording_stop_thread.o test_recording_stop_thread

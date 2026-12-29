@@ -624,9 +624,16 @@ cJSON* mcp_tool_frame_advance(cJSON *params)
                               fired != NULL ? fired : cJSON_CreateArray());
     } else {
         /* No PC: the machine stops at the next instruction boundary, after
-         * this reply has gone. */
+         * this reply has gone.  Client retries of a state-changing frame
+         * advance need explicit terminal evidence: the advance is disarmed
+         * (frame_advance.active was cleared, so no queued callback can act on
+         * it) and emulator_paused reports whether the machine is already held
+         * at that instruction boundary.  Only a zero-frame reply with both
+         * flags may be retried, and only while a ping confirms paused. */
         cJSON_AddBoolToObject(response, "stopped_early", true);
         cJSON_AddBoolToObject(response, "timed_out", true);
+        cJSON_AddBoolToObject(response, "operation_pending", false);
+        cJSON_AddBoolToObject(response, "emulator_paused", ui_pause_active() ? true : false);
         cJSON_AddStringToObject(response, "message",
             "A frame did not end within 2 s; the machine has been paused "
             "at the next instruction boundary");

@@ -256,6 +256,19 @@ bool mainlock_is_vice_thread(void)
     return pthread_equal(pthread_self(), vice_thread);
 }
 
+/* True when the calling thread may safely touch VICE data: on the VICE
+ * thread, which owns the mainlock while it runs, or on a UI/MCP thread that
+ * obtained the mainlock (main_lock_obtain_depth > 0).  Callers that need to
+ * flush or finalize data shared with the emulator use this to assert the
+ * contract instead of yielding, which is only legal on the VICE thread. */
+bool mainlock_is_locked(void)
+{
+    if (mainlock_is_vice_thread()) {
+        return true;
+    }
+    return main_lock_obtain_depth > 0;
+}
+
 
 void mainlock_release(void)
 {

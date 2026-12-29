@@ -199,12 +199,63 @@ static void test_flush_before_init_is_safe(void)
     CHECK(encoded_used == 0);
 }
 
+/* A rotated segment flushes its partial encoder buffer before the AVI is
+ * closed; the next segment receives later samples and finalization flushes
+ * the remaining tail.  Every sample must be encoded exactly once, in order,
+ * and a repeated flush at finalization must not duplicate anything. */
+static void test_rotation_and_finalization_flush_samples_once(void)
+{
+    int speed = 48000;
+    int fragsize = 128;
+    int fragnr = 4;
+    int channels = 1;
+    soundmovie_buffer_t *buffer = NULL;
+    int16_t first[3] = { 10, 11, 12 };
+    int16_t second[2] = { 20, 21 };
+
+    reset_state();
+    CHECK(soundmovie_start(&test_funcs) == 0);
+    CHECK(soundmovie_init("", &speed, &fragsize, &fragnr, &channels) == 0);
+    buffer = &test_buffer;
+
+    /* Partial buffer at segment rotation. */
+    CHECK(soundmovie_write(first, 3) == 0);
+    CHECK(encode_calls == 0);
+    soundmovie_flush();
+    CHECK(encode_calls == 1);
+    CHECK(encoded_used == 3);
+    CHECK(buffer->used == 0);
+
+    /* New segment collects the next partial buffer up to stop. */
+    CHECK(soundmovie_write(second, 2) == 0);
+    CHECK(encode_calls == 1);
+    CHECK(buffer->used == 2);
+    soundmovie_flush();
+    CHECK(encode_calls == 2);
+    CHECK(encoded_used == 5);
+    CHECK(encoded[0] == 10);
+    CHECK(encoded[1] == 11);
+    CHECK(encoded[2] == 12);
+    CHECK(encoded[3] == 20);
+    CHECK(encoded[4] == 21);
+    CHECK(movie_stats.samples_encoded == 5);
+    CHECK(buffer->used == 0);
+
+    /* Any repeated finalization flush is a no-op: no duplicated samples. */
+    soundmovie_flush();
+    CHECK(encode_calls == 2);
+    CHECK(encoded_used == 5);
+    CHECK(movie_stats.samples_encoded == 5);
+}
+
+
 int main(void)
 {
     printf("=== Soundmovie Audio Buffer Tests ===\n");
     test_flush_encodes_partial_buffer_once();
     test_flush_keeps_samples_after_full_chunks();
     test_flush_before_init_is_safe();
+    test_rotation_and_finalization_flush_samples_once();
     printf("Checks: %d, Failures: %d\n", test_checks, test_failures);
     if (test_failures != 0) {
         printf("FAILURE\n");
