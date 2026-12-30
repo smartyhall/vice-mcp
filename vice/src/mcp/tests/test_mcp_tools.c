@@ -114,6 +114,7 @@ extern int mcp_is_pause_pending(void);
 /* Test trap helpers from vice_stubs.c */
 extern void test_traps_defer(int defer);
 extern int test_traps_run(void);
+extern int test_traps_pending(void);
 
 /* Test vsync helpers from vice_stubs.c */
 extern int test_vsync_pending(void);
@@ -1827,9 +1828,78 @@ TEST(frame_advance_ignores_callback_of_an_earlier_frame)
     test_ui_pause_reset();
 }
 
+/* A thread that stands in for the emulator during the interval between a
+ * timeout decision and the final pause.  Traps are deferred so the test
+ * decides exactly which emulator events run before the stop trap. */
+typedef enum {
+    TEST_TIMEOUT_LATE_FRAME,      /* run one late vsync, then the stop trap */
+    TEST_TIMEOUT_DELAYED_PAUSE    /* delay at the boundary, then the stop trap */
+} test_timeout_action_t;
+
+typedef struct {
+    test_timeout_action_t action;
+    int released;
+    int traps;
+} test_timeout_emu_t;
+
+static void *test_timeout_emu_thread(void *arg)
+{
+    test_timeout_emu_t *emu = (test_timeout_emu_t *)arg;
+    int i;
+
+    for (i = 0; i < 6000; i++) {
+        if (!ui_pause_active() && test_vsync_pending() >= 1) {
+            emu->released = 1;
+            break;
+        }
+        test_sleep_ms(1);
+    }
+    if (!emu->released) {
+        return NULL;
+    }
+    /* Wait until the tool has decided the timeout and queued its stop trap. */
+    for (i = 0; i < 6000 && test_traps_pending() < 1; i++) {
+        test_sleep_ms(1);
+    }
+    if (test_traps_pending() < 1) {
+        return NULL;
+    }
+    if (emu->action == TEST_TIMEOUT_LATE_FRAME) {
+        test_vsync_run_oldest();     /* frame completes before the stop */
+    } else {
+        test_sleep_ms(20);           /* instruction-boundary delay */
+    }
+    emu->traps = test_traps_run();
+    return NULL;
+}
+
+static cJSON *test_frame_advance_timeout(int frames, test_timeout_emu_t *emu,
+                                         long *elapsed_ms)
+{
+    pthread_t thread;
+    struct timespec start;
+    cJSON *params, *response;
+
+    params = cJSON_CreateObject();
+    cJSON_AddNumberToObject(params, "frames", frames);
+    if (emu != NULL) {
+        pthread_create(&thread, NULL, test_timeout_emu_thread, emu);
+    }
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    response = mcp_tools_dispatch("vice.frame.advance", params);
+    if (elapsed_ms != NULL) {
+        *elapsed_ms = test_elapsed_ms(&start);
+    }
+    if (emu != NULL) {
+        pthread_join(thread, NULL);
+    }
+    cJSON_Delete(params);
+    return response;
+}
+
 /* Test: a frame that never ends times out after 2 s with the machine
- * paused again, and its callback, still queued, does not end the next
- * call's frame */
+ * paused again, the frame accounting definitive, replay explicitly unsafe,
+ * and its callback, still queued, does not end the next call's frame */
 TEST(frame_advance_timeout_pauses_and_disarms_the_frame)
 {
     test_emu_t stale = { TEST_EMU_STALE_FIRST, 0, 0, 0 };
@@ -1847,6 +1917,14 @@ TEST(frame_advance_timeout_pauses_and_disarms_the_frame)
     ASSERT_INT_EQ(item->valueint, 0);
     ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "stopped_early")));
     ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "operation_pending")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "emulator_paused")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "partial_frame_possible")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "replay_safe")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "frame_accounting")->valuestring,
+                  "definitive");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "execution_outcome")->valuestring,
+                  "timed_out");
     ASSERT_TRUE(ui_pause_active());
     cJSON_Delete(response);
     ASSERT_INT_EQ(test_vsync_pending(), 1);
@@ -1859,6 +1937,201 @@ TEST(frame_advance_timeout_pauses_and_disarms_the_frame)
     ASSERT_NOT_NULL(item);
     ASSERT_INT_EQ(item->valueint, 1);
     ASSERT_TRUE(cJSON_GetObjectItem(response, "timed_out") == NULL);
+
+    cJSON_Delete(response);
+    test_vsync_reset();
+    test_ui_pause_reset();
+}
+
+/* Test: a frame that completes after the timeout decision but before the
+ * final pause is counted; when it completes the requested one frame the
+ * call reports that boundary instead of a false zero-frame timeout */
+TEST(frame_advance_late_frame_before_final_pause_is_counted)
+{
+    test_timeout_emu_t emu = { TEST_TIMEOUT_LATE_FRAME, 0, 0 };
+    cJSON *response, *item;
+
+    test_vsync_reset();
+    test_ui_pause_set(1);
+    test_traps_defer(1);
+    response = test_frame_advance_timeout(1, &emu, NULL);
+    test_traps_defer(0);
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(emu.released, 1);
+
+    item = cJSON_GetObjectItem(response, "frames");
+    ASSERT_NOT_NULL(item);
+    ASSERT_INT_EQ(item->valueint, 1);
+    ASSERT_TRUE(cJSON_GetObjectItem(response, "timed_out") == NULL);
+    ASSERT_TRUE(cJSON_GetObjectItem(response, "stopped_early") == NULL);
+    ASSERT_NOT_NULL(cJSON_GetObjectItem(response, "PC"));
+    ASSERT_TRUE(ui_pause_active());
+
+    cJSON_Delete(response);
+    test_vsync_reset();
+    test_ui_pause_reset();
+}
+
+/* Test: a late completion that does not reach the requested count is
+ * reported as a definitive non-zero completed count at the final pause,
+ * never as a zero-frame timeout */
+TEST(frame_advance_late_frame_reports_definitive_partial_count)
+{
+    test_timeout_emu_t emu = { TEST_TIMEOUT_LATE_FRAME, 0, 0 };
+    cJSON *response, *item;
+
+    test_vsync_reset();
+    test_ui_pause_set(1);
+    test_traps_defer(1);
+    response = test_frame_advance_timeout(2, &emu, NULL);
+    test_traps_defer(0);
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(emu.released, 1);
+
+    item = cJSON_GetObjectItem(response, "frames");
+    ASSERT_NOT_NULL(item);
+    ASSERT_INT_EQ(item->valueint, 1);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "stopped_early")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "operation_pending")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "emulator_paused")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "partial_frame_possible")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "replay_safe")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "frame_accounting")->valuestring,
+                  "definitive");
+    ASSERT_TRUE(ui_pause_active());
+
+    cJSON_Delete(response);
+    test_vsync_reset();
+    test_ui_pause_reset();
+}
+
+/* Test: a timeout after some requested frames completed keeps that count */
+TEST(frame_advance_timeout_after_partial_count_keeps_count)
+{
+    test_emu_t emu = { TEST_EMU_END_FRAMES, 1, 0, 0 };
+    cJSON *response, *item;
+
+    test_vsync_reset();
+    test_ui_pause_set(1);
+    response = test_frame_advance(3, &emu, NULL);
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(emu.released, 1);
+
+    item = cJSON_GetObjectItem(response, "frames");
+    ASSERT_NOT_NULL(item);
+    ASSERT_INT_EQ(item->valueint, 1);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "stopped_early")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "operation_pending")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "emulator_paused")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "frame_accounting")->valuestring,
+                  "definitive");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "execution_outcome")->valuestring,
+                  "timed_out");
+    ASSERT_TRUE(ui_pause_active());
+
+    cJSON_Delete(response);
+    test_vsync_reset();
+    test_ui_pause_reset();
+}
+
+/* Test: pause established after an instruction-boundary delay still
+ * reports a definitive zero completed-frame count for one requested frame */
+TEST(frame_advance_timeout_delayed_pause_is_definitive)
+{
+    test_timeout_emu_t emu = { TEST_TIMEOUT_DELAYED_PAUSE, 0, 0 };
+    cJSON *response, *item;
+
+    test_vsync_reset();
+    test_ui_pause_set(1);
+    test_traps_defer(1);
+    response = test_frame_advance_timeout(1, &emu, NULL);
+    test_traps_defer(0);
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(emu.released, 1);
+    ASSERT_TRUE(emu.traps >= 1);
+
+    item = cJSON_GetObjectItem(response, "frames");
+    ASSERT_NOT_NULL(item);
+    ASSERT_INT_EQ(item->valueint, 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "operation_pending")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "emulator_paused")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "partial_frame_possible")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "frame_accounting")->valuestring,
+                  "definitive");
+    ASSERT_TRUE(ui_pause_active());
+
+    cJSON_Delete(response);
+    test_vsync_reset();
+    test_ui_pause_reset();
+}
+
+/* Test: when the final pause cannot be established, the reply is explicitly
+ * indeterminate and the operation remains pending; a stale trap run later
+ * still stops the machine without a false count */
+TEST(frame_advance_timeout_pause_failure_is_indeterminate)
+{
+    cJSON *response, *item;
+    long elapsed_ms;
+
+    test_vsync_reset();
+    test_ui_pause_set(1);
+    test_traps_defer(1);
+    response = test_frame_advance(1, NULL, &elapsed_ms);
+    test_traps_defer(0);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(elapsed_ms >= 3900);
+
+    item = cJSON_GetObjectItem(response, "frames");
+    ASSERT_NOT_NULL(item);
+    ASSERT_INT_EQ(item->valueint, 0);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "stopped_early")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "operation_pending")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "emulator_paused")));
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "partial_frame_possible")));
+    ASSERT_TRUE(cJSON_IsFalse(cJSON_GetObjectItem(response, "replay_safe")));
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "frame_accounting")->valuestring,
+                  "indeterminate");
+    ASSERT_STR_EQ(cJSON_GetObjectItem(response, "execution_outcome")->valuestring,
+                  "indeterminate");
+    ASSERT_TRUE(!ui_pause_active());
+    cJSON_Delete(response);
+
+    /* The queued stop trap runs later and disarms/holds without a false
+     * completed-frame count. */
+    ASSERT_INT_EQ(test_traps_run(), 1);
+    ASSERT_TRUE(ui_pause_active());
+    test_vsync_reset();
+    test_ui_pause_reset();
+}
+
+/* Test: a new independent advance after a timestamped failure works and
+ * does not inherit the failed operation's stale callback */
+TEST(frame_advance_subsequent_request_after_timeout)
+{
+    test_emu_t emu = { TEST_EMU_STALE_FIRST, 0, 0, 0 };
+    cJSON *response, *item;
+
+    test_vsync_reset();
+    test_ui_pause_set(1);
+    response = test_frame_advance(1, NULL, NULL);
+    ASSERT_NOT_NULL(response);
+    ASSERT_TRUE(cJSON_IsTrue(cJSON_GetObjectItem(response, "timed_out")));
+    cJSON_Delete(response);
+    ASSERT_INT_EQ(test_vsync_pending(), 1);
+
+    response = test_frame_advance(1, &emu, NULL);
+    ASSERT_NOT_NULL(response);
+    ASSERT_INT_EQ(emu.released, 1);
+    ASSERT_INT_EQ(emu.stale_stopped, 0);
+    item = cJSON_GetObjectItem(response, "frames");
+    ASSERT_NOT_NULL(item);
+    ASSERT_INT_EQ(item->valueint, 1);
+    ASSERT_TRUE(cJSON_GetObjectItem(response, "timed_out") == NULL);
+    ASSERT_TRUE(cJSON_GetObjectItem(response, "stopped_early") == NULL);
 
     cJSON_Delete(response);
     test_vsync_reset();
@@ -11928,6 +12201,12 @@ int main(void)
     RUN_TEST(frame_advance_returns_when_a_checkpoint_stops_the_machine);
     RUN_TEST(frame_advance_ignores_callback_of_an_earlier_frame);
     RUN_TEST(frame_advance_timeout_pauses_and_disarms_the_frame);
+    RUN_TEST(frame_advance_late_frame_before_final_pause_is_counted);
+    RUN_TEST(frame_advance_late_frame_reports_definitive_partial_count);
+    RUN_TEST(frame_advance_timeout_after_partial_count_keeps_count);
+    RUN_TEST(frame_advance_timeout_delayed_pause_is_definitive);
+    RUN_TEST(frame_advance_timeout_pause_failure_is_indeterminate);
+    RUN_TEST(frame_advance_subsequent_request_after_timeout);
     RUN_TEST(execution_pause_run_cycle);
     RUN_TEST(commands_work_while_paused);
     RUN_TEST(registers_readable_while_paused);

@@ -155,10 +155,20 @@ void vsync_on_vsync_do(vsync_callback_func_t callback_func, void *callback_param
 
 static int test_recording_density_lock = 0;
 static int test_recording_playback_suppression = 0;
+static int test_sound_flush_calls = 0;
+static int test_order_counter = 0;
+static int test_sound_flush_order = 0;
+static int test_driver_close_order = 0;
 
 void sound_set_recording_density_lock(int enable)
 {
     test_recording_density_lock = enable ? 1 : 0;
+}
+
+void sound_recording_flush_pending(void)
+{
+    test_sound_flush_calls++;
+    test_sound_flush_order = ++test_order_counter;
 }
 
 void sound_set_recording_playback_suppression(int enable)
@@ -300,6 +310,7 @@ static int fake_close(struct screenshot_s *screenshot)
     FILE *f;
     (void)screenshot;
     fake_close_calls++;
+    test_driver_close_order = ++test_order_counter;
     fake_close_cycles = screenshot_recording_emulated_cycles_now();
     f = fopen(fake_current_path, "ab");
     if (f != NULL) {
@@ -386,6 +397,10 @@ static void reset_state(void)
     fake_save_filename[0] = '\0';
     test_warp_mode = 0;
     test_recording_playback_suppression = 0;
+    test_sound_flush_calls = 0;
+    test_order_counter = 0;
+    test_sound_flush_order = 0;
+    test_driver_close_order = 0;
     test_tick = 1000000;
     test_tick64 = 1000000000ULL;
     maincpu_clk = 0;
@@ -437,6 +452,28 @@ static void test_reopen_uses_stable_arguments(void)
     CHECK(screenshot_is_recording() == 1);
 
     screenshot_stop_recording();
+    reset_state();
+}
+
+static void test_stop_flushes_audio_before_driver_close(void)
+{
+    reset_state();
+    maincpu_clk = 1000;
+    CHECK(screenshot_save("ZMBV", test_master, (struct video_canvas_s *)&test_canvas_storage) == 0);
+    CHECK(test_sound_flush_calls == 0);
+    test_order_counter = 0;
+    screenshot_stop_recording();
+    /* The partial audio buffer must be flushed into the active segment before
+     * the driver finalizes it, and only once for the stop. */
+    CHECK(test_sound_flush_calls == 1);
+    CHECK(fake_close_calls == 1);
+    CHECK(test_sound_flush_order == 1);
+    CHECK(test_driver_close_order == 2);
+    CHECK(test_recording_density_lock == 0);
+    /* A repeated stop must not flush or finalize the recording a second time. */
+    screenshot_stop_recording();
+    CHECK(test_sound_flush_calls == 1);
+    CHECK(fake_close_calls == 1);
     reset_state();
 }
 
@@ -586,6 +623,7 @@ int main(void)
 {
     printf("=== Screenshot Recording Core Tests ===\n");
     test_reopen_uses_stable_arguments();
+    test_stop_flushes_audio_before_driver_close();
     test_prepare_reopen_keeps_master();
     test_clock_accounting_across_repeated_resets();
     test_final_emulated_clock_survives_session_close();

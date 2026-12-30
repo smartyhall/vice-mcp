@@ -52,6 +52,7 @@
 #include "monitor.h"
 #include "resources.h"
 #include "sound.h"
+#include "sounddrv/soundmovie.h"
 #include "types.h"
 #include "uiapi.h"
 #include "util.h"
@@ -1919,6 +1920,38 @@ void sound_set_recording_density_lock(int enable)
     if (speed_percent > 100) {
         sid_state_changed = TRUE;
     }
+}
+
+/* Flush audio generated up to a recording stop into the recording stream.
+ * sound_flush() writes only whole fragments to devices and soundmovie_write()
+ * encodes only whole movie audio buffers; without this the partial tail is
+ * lost when the recording closes (short recordings, and a rotated segment
+ * that stops before a full audio chunk is encoded, then have too few samples
+ * or no audio stream at all).  The samples stay in snddata.buffer for normal
+ * playback; only the recording copy is flushed here.
+ *
+ * Threading contract: the caller must hold the mainlock.  The VICE thread
+ * owns it while running; the GTK UI stop path and the MCP transport obtain it
+ * before calling screenshot_stop_recording().  This function must NOT yield
+ * the mainlock: mainlock_yield_begin() asserts that its caller is the VICE
+ * thread (a GTK UI stop would abort an assertion-enabled build), and yielding
+ * on the VICE thread would let a second stop or status call observe the
+ * pending buffer before the flush has finished, duplicating samples.  The
+ * movie recorder write is a memory copy into the encoder buffer (the AVI
+ * writer is file I/O, not a realtime device), so holding the lock here is
+ * short and safe. */
+void sound_recording_flush_pending(void)
+{
+    mainlock_assert_is_locked();
+    if (snddata.recdev != NULL && snddata.recdev->write != NULL &&
+        snddata.buffer != NULL && snddata.bufptr > 0) {
+        if (snddata.recdev->write(snddata.buffer,
+                                  snddata.bufptr * snddata.sound_output_channels) != 0) {
+            log_warning(sound_log,
+                        "write to recording device failed during stop flush.");
+        }
+    }
+    soundmovie_flush();
 }
 
 void sound_set_recording_playback_suppression(int enable)

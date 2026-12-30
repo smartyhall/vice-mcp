@@ -347,41 +347,46 @@ static struct {
     pthread_mutex_t mutex;
     pthread_cond_t cond;
     unsigned int seq;   /* the current advance */
-    int active;         /* the tool is waiting for it */
+    int active;         /* the operation is armed and accounting live */
     int frames;         /* frames it runs */
-    int done;           /* frames that have ended */
+    int done;           /* video frames completed while active (at vsync) */
     int stopped;        /* the emulator thread has taken hold after the last */
 } frame_advance = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, 0, 0, 0, 0, 0 };
 
 static void mcp_frame_advance_vsync(void *param);
+static void mcp_frame_advance_timeout_trap(uint16_t addr, void *data);
 
 /* Trap: runs on the emulator thread at the first instruction boundary
- * after a vsync, with the registers exported. Count the frame. After the
- * last one, raise the pause flag so the transport switches to mainlock
- * dispatch, wake the tool, and hold; before it, keep running. */
+ * after a vsync, with the registers exported. The vsync callback has
+ * already counted the completed frame. After the last one, raise the pause
+ * flag so the transport switches to mainlock dispatch, wake the tool, and
+ * hold; before it, keep running. */
 static void mcp_frame_advance_trap(uint16_t addr, void *data)
 {
-    int last;
+    int last = 0;
+    int valid = 0;
 
     (void)addr;
 
     pthread_mutex_lock(&frame_advance.mutex);
-    if (!frame_advance.active || frame_advance.seq != (unsigned int)(uintptr_t)data) {
-        /* Queued for an advance that has ended. Stopping here would park
-         * a machine nobody is waiting for, or end the current advance
-         * before its frames have run. */
-        pthread_mutex_unlock(&frame_advance.mutex);
-        return;
-    }
-    frame_advance.done++;
-    last = frame_advance.done >= frame_advance.frames;
-    if (last) {
-        ui_pause_enable();
-        frame_advance.stopped = 1;
-        pthread_cond_signal(&frame_advance.cond);
+    if (frame_advance.active && frame_advance.seq == (unsigned int)(uintptr_t)data) {
+        valid = 1;
+        if (frame_advance.done >= frame_advance.frames) {
+            ui_pause_enable();
+            frame_advance.stopped = 1;
+            pthread_cond_signal(&frame_advance.cond);
+            last = 1;
+        }
     }
     pthread_mutex_unlock(&frame_advance.mutex);
 
+    if (!valid) {
+        /* Queued for an advance that has ended (its timeout trap may already
+         * have disarmed and stopped the machine). Stopping here would park
+         * a machine nobody is waiting for, or end the current advance
+         * before its frames have run. */
+        return;
+    }
     if (last) {
         mcp_hold_paused();
     } else {
@@ -393,11 +398,49 @@ static void mcp_frame_advance_trap(uint16_t addr, void *data)
     }
 }
 
-/* Vsync callback: a frame is over, count it at the next instruction. The
- * parameter is the sequence number of the advance that queued it. */
+/* Timeout stop trap: runs on the emulator thread at the next instruction
+ * boundary after the timeout decision. Disarms the advance under the mutex
+ * and holds the machine on this thread with no emulation between the two,
+ * so a frame whose vsync happened before this stop is already counted and
+ * no frame can complete after the count is final. */
+static void mcp_frame_advance_timeout_trap(uint16_t addr, void *data)
+{
+    int stop = 0;
+
+    (void)addr;
+
+    pthread_mutex_lock(&frame_advance.mutex);
+    if (frame_advance.active && frame_advance.seq == (unsigned int)(uintptr_t)data) {
+        frame_advance.active = 0;
+        frame_advance.stopped = 1;
+        pthread_cond_signal(&frame_advance.cond);
+        stop = 1;
+    }
+    pthread_mutex_unlock(&frame_advance.mutex);
+
+    if (stop && mcp_is_pause_pending()) {
+        mcp_hold_paused();
+    }
+}
+
+/* Vsync callback: a video frame completed. Count it only for the active
+ * advance with this sequence identifier; this is the authoritative count,
+ * taken at the frame boundary and before any stop can be decided. */
 static void mcp_frame_advance_vsync(void *param)
 {
-    interrupt_maincpu_trigger_trap(mcp_frame_advance_trap, param);
+    int counted = 0;
+
+    pthread_mutex_lock(&frame_advance.mutex);
+    if (frame_advance.active &&
+        frame_advance.seq == (unsigned int)(uintptr_t)param) {
+        frame_advance.done++;
+        counted = 1;
+    }
+    pthread_mutex_unlock(&frame_advance.mutex);
+
+    if (counted) {
+        interrupt_maincpu_trigger_trap(mcp_frame_advance_trap, param);
+    }
 }
 
 /* t += ms, for the absolute deadlines pthread_cond_timedwait takes */
@@ -416,18 +459,55 @@ static int mcp_timespec_before(const struct timespec *a, const struct timespec *
     return a->tv_sec < b->tv_sec || (a->tv_sec == b->tv_sec && a->tv_nsec < b->tv_nsec);
 }
 
+/* Ask the emulator thread to take the final stop for a timed-out advance at
+ * the next instruction boundary, and wait for the hold. Call with the
+ * mainlock. Returns 1 once the machine is paused; 0 if the pause was not
+ * established within MCP_PAUSE_TIMEOUT_S (the stop request stays queued and
+ * the operation stays armed). */
+static int mcp_frame_advance_stop_and_wait(unsigned int seq)
+{
+    tick_t start;
+
+    mcp_set_pause_pending(1);
+    interrupt_maincpu_trigger_trap(mcp_frame_advance_timeout_trap,
+                                   (void *)(uintptr_t)seq);
+    mainlock_release();
+    start = tick_now();
+    while (!ui_pause_active()
+           && tick_now_delta(start) < MCP_PAUSE_TIMEOUT_S * tick_per_second()) {
+        tick_sleep(tick_per_second() / 5000);   /* 0.2 ms */
+    }
+    mainlock_obtain();
+    return ui_pause_active();
+}
+
 /* Run `frames` frames and stop at the first instruction boundary after the
  * last. Called with the machine in UI pause and the mainlock held by this
  * thread; gives the lock up while the frames run and holds it again on
- * return, with the machine stopped (on MCP_FRAME_TIMED_OUT, by a pause at
- * the next instruction boundary). *done is set to the number of frames
- * that ended. */
-static mcp_frame_end_t mcp_frame_advance_run(int frames, int *done)
+ * return, with the machine stopped. *done is set to the number of completed
+ * frames at that stop; *accounting_definitive is true when the final paused
+ * state and the completed-frame count are definitive; *operation_pending is
+ * true while the advance is still armed (timeout pause not established).
+ *
+ * Timeout accounting: the operation stays armed until the emulator thread
+ * stops at an instruction boundary and disarms it there, with no emulation
+ * between disarm and hold. The vsync callback counts completed frames while
+ * armed, so a frame that finishes after the timeout decision and before the
+ * final pause is included. The completed-frame count still says nothing
+ * about a partially executed frame: stopping at an instruction boundary may
+ * leave instructions and cycles of an unfinished frame executed. */
+static mcp_frame_end_t mcp_frame_advance_run(int frames, int *done,
+                                              int *accounting_definitive,
+                                              int *operation_pending)
 {
     struct timespec deadline, now, wake;
     mcp_frame_end_t result;
     unsigned int seq;
     int seen = 0;
+
+    *done = 0;
+    *accounting_definitive = 0;
+    *operation_pending = 1;
 
     pthread_mutex_lock(&frame_advance.mutex);
     seq = ++frame_advance.seq;
@@ -437,12 +517,13 @@ static mcp_frame_end_t mcp_frame_advance_run(int frames, int *done)
     frame_advance.stopped = 0;
     pthread_mutex_unlock(&frame_advance.mutex);
 
-    /* One release for all the frames: the trap counts them. Stopping and
-     * releasing the machine between frames races the emulator thread
-     * where the mainlock does nothing (builds without USE_VICE_THREAD,
-     * such as the headless UI): the pause flag, dropped for the next frame
-     * before the trap has reached mcp_hold_paused(), is raised again there
-     * and the machine held, and the next frame ends before it starts. */
+    /* One release for all the frames: the vsync callback counts them.
+     * Stopping and releasing the machine between frames races the emulator
+     * thread where the mainlock does nothing (builds without
+     * USE_VICE_THREAD, such as the headless UI): the pause flag, dropped for
+     * the next frame before the trap has reached mcp_hold_paused(), is
+     * raised again there and the machine held, and the next frame ends
+     * before it starts. */
     vsync_on_vsync_do(mcp_frame_advance_vsync, (void *)(uintptr_t)seq);
     ui_pause_disable();
     mainlock_release();
@@ -485,27 +566,69 @@ static mcp_frame_end_t mcp_frame_advance_run(int frames, int *done)
         }
         pthread_cond_timedwait(&frame_advance.cond, &frame_advance.mutex, &wake);
     }
-    frame_advance.active = 0;
-    *done = frame_advance.done;
-    pthread_mutex_unlock(&frame_advance.mutex);
 
-    mainlock_obtain();
-
-    if (result == MCP_FRAME_TIMED_OUT) {
-        if (ui_pause_active()) {
-            /* Stopped in the instant after the deadline */
-            result = MCP_FRAME_STOPPED;
-        } else {
-            /* Leave the machine stopped, as the call found it, the way
-             * vice.execution.pause does. Clearing active above keeps the
-             * pending callback from stopping it again later. */
-            log_message(mcp_tools_log, "vice.frame.advance: no frame boundary within %d ms, pausing",
-                        MCP_FRAME_ADVANCE_TIMEOUT_MS);
-            mcp_pause_and_wait();
-        }
+    if (result != MCP_FRAME_TIMED_OUT) {
+        frame_advance.active = 0;
+        *done = frame_advance.done;
+        pthread_mutex_unlock(&frame_advance.mutex);
+        mainlock_obtain();
+        *accounting_definitive = 1;
+        *operation_pending = 0;
+        return result;
     }
 
-    return result;
+    /* Timeout: leave the operation armed. Do not disarm or sample the count
+     * here: the emulator may still finish a frame before the final pause,
+     * and the vsync callback must count it. */
+    pthread_mutex_unlock(&frame_advance.mutex);
+    mainlock_obtain();
+
+    if (ui_pause_active()) {
+        /* Stopped in the instant after the deadline. The machine is already
+         * held or about to enter the UI pause loop; disarm under the mutex
+         * here, then confirm the frame count. */
+        pthread_mutex_lock(&frame_advance.mutex);
+        if (frame_advance.active && frame_advance.seq == seq) {
+            frame_advance.active = 0;
+            frame_advance.stopped = 1;
+        }
+        *done = frame_advance.done;
+        pthread_mutex_unlock(&frame_advance.mutex);
+        mcp_set_pause_pending(0);
+        *accounting_definitive = 1;
+        *operation_pending = 0;
+        return (*done >= frames) ? MCP_FRAME_BOUNDARY : MCP_FRAME_STOPPED;
+    }
+
+    log_message(mcp_tools_log, "vice.frame.advance: no frame boundary within %d ms, pausing",
+                MCP_FRAME_ADVANCE_TIMEOUT_MS);
+
+    if (mcp_frame_advance_stop_and_wait(seq)) {
+        pthread_mutex_lock(&frame_advance.mutex);
+        if (frame_advance.active && frame_advance.seq == seq) {
+            /* Another hold (checkbox UI pause or hold) established the pause
+             * before the timeout trap ran; the machine is held at the same
+             * kind of instruction boundary, so disarming here is definitive. */
+            frame_advance.active = 0;
+            frame_advance.stopped = 1;
+        }
+        *done = frame_advance.done;
+        pthread_mutex_unlock(&frame_advance.mutex);
+        mcp_set_pause_pending(0);
+        *accounting_definitive = 1;
+        *operation_pending = 0;
+        return (*done >= frames) ? MCP_FRAME_BOUNDARY : MCP_FRAME_TIMED_OUT;
+    }
+
+    /* The final pause was not established within MCP_PAUSE_TIMEOUT_S: the
+     * outcome and the frame count are indeterminate. The operation stays
+     * armed and the stop request stays queued for the emulator thread. */
+    pthread_mutex_lock(&frame_advance.mutex);
+    *done = frame_advance.done;
+    pthread_mutex_unlock(&frame_advance.mutex);
+    *accounting_definitive = 0;
+    *operation_pending = 1;
+    return MCP_FRAME_TIMED_OUT;
 }
 
 /* Hit counts of the stopping checkpoints, indexed by checkpoint number
@@ -568,6 +691,8 @@ cJSON* mcp_tool_frame_advance(cJSON *params)
     mcp_frame_end_t result;
     int frames = 1;
     int done = 0;
+    int accounting_definitive = 0;
+    int operation_pending = 1;
     int *hits;
     int hits_size;
 
@@ -595,7 +720,8 @@ cJSON* mcp_tool_frame_advance(cJSON *params)
     }
 
     hits = mcp_stop_checkpoint_hits(&hits_size);
-    result = mcp_frame_advance_run(frames, &done);
+    result = mcp_frame_advance_run(frames, &done, &accounting_definitive,
+                                   &operation_pending);
 
     response = cJSON_CreateObject();
     if (response == NULL) {
@@ -623,13 +749,33 @@ cJSON* mcp_tool_frame_advance(cJSON *params)
         cJSON_AddItemToObject(response, "checkpoints",
                               fired != NULL ? fired : cJSON_CreateArray());
     } else {
-        /* No PC: the machine stops at the next instruction boundary, after
-         * this reply has gone. */
+        /* No PC: a frame did not end within the timeout.  The operation stays
+         * armed until the emulator thread stops at an instruction boundary,
+         * so frames completed before that final pause are counted.  Even a
+         * definitive zero-frame count does not prove that no instructions or
+         * cycles ran: stopping at an instruction boundary can leave part of
+         * an unfinished frame executed.  A state-changing replay is
+         * therefore never safe; the client must fail closed and restart the
+         * isolated trial from a known initial state. */
         cJSON_AddBoolToObject(response, "stopped_early", true);
         cJSON_AddBoolToObject(response, "timed_out", true);
+        cJSON_AddBoolToObject(response, "operation_pending", operation_pending ? true : false);
+        cJSON_AddBoolToObject(response, "emulator_paused", ui_pause_active() ? true : false);
+        cJSON_AddBoolToObject(response, "partial_frame_possible", true);
+        cJSON_AddBoolToObject(response, "replay_safe", false);
+        cJSON_AddStringToObject(response, "frame_accounting",
+            accounting_definitive ? "definitive" : "indeterminate");
+        cJSON_AddStringToObject(response, "execution_outcome",
+            accounting_definitive ? "timed_out" : "indeterminate");
         cJSON_AddStringToObject(response, "message",
-            "A frame did not end within 2 s; the machine has been paused "
-            "at the next instruction boundary");
+            accounting_definitive
+            ? "A frame did not end within 2 s; the machine was stopped at the "
+              "next instruction boundary and frames counts completed frames at "
+              "that stop. Part of an unfinished frame may have executed; do not "
+              "replay this operation."
+            : "A frame did not end within 2 s and the final pause was not "
+              "established within 2 s; the execution outcome and completed-frame "
+              "count are indeterminate. Do not replay this operation.");
     }
     lib_free(hits);
 

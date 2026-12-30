@@ -51,8 +51,14 @@
 /* This is lock coordinates access to VICE data structures */
 static pthread_mutex_t  main_lock        = PTHREAD_MUTEX_INITIALIZER;
 
-/* How many times the UI has recursively obtained the main lock*/
+/* How many times the UI has recursively obtained the main lock.  The
+ * counter is shared, so it is not by itself proof of ownership: the thread
+ * that obtained the lock is recorded alongside it. */
 static int              main_lock_obtain_depth;
+static pthread_t        main_lock_ui_owner;
+static int              main_lock_ui_owner_valid;
+static pthread_mutex_t  owner_lock       = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t   owner_released_cond = PTHREAD_COND_INITIALIZER;
 
 /* Used to coordinate access to data within mainlock.c */
 static pthread_mutex_t  internal_lock    = PTHREAD_MUTEX_INITIALIZER;
@@ -228,9 +234,24 @@ void mainlock_obtain(void)
      * to signal the condition we are about to block on.
      */
 
-    if (main_lock_obtain_depth++ > 0) {
+    /* Recursive obtains by the thread that already owns the UI lock return
+     * at once.  A different UI/MCP thread must wait until the owner has
+     * released every level, then take the lock through the normal VICE
+     * yield handshake; it must not be handed the owner's depth. */
+    pthread_mutex_lock(&owner_lock);
+    while (main_lock_obtain_depth > 0
+           && !(main_lock_ui_owner_valid && pthread_equal(main_lock_ui_owner, pthread_self()))) {
+        pthread_cond_wait(&owner_released_cond, &owner_lock);
+    }
+    if (main_lock_obtain_depth > 0) {
+        main_lock_obtain_depth++;
+        pthread_mutex_unlock(&owner_lock);
         return;
     }
+    main_lock_obtain_depth = 1;
+    main_lock_ui_owner = pthread_self();
+    main_lock_ui_owner_valid = 1;
+    pthread_mutex_unlock(&owner_lock);
 
     pthread_mutex_lock(&internal_lock);
 
@@ -256,6 +277,28 @@ bool mainlock_is_vice_thread(void)
     return pthread_equal(pthread_self(), vice_thread);
 }
 
+/* True when the calling thread may safely touch VICE data: on the VICE
+ * thread, which owns the mainlock while it runs (except during an explicit
+ * mainlock_yield_begin()/end() where it yields to the UI), or on the
+ * specific UI/MCP thread that obtained the mainlock.  A positive shared
+ * depth alone is not enough: another thread must not be treated as the
+ * owner.  Callers that flush or finalize data shared with the emulator
+ * use this to assert the contract instead of yielding, which is only legal
+ * on the VICE thread. */
+bool mainlock_is_locked(void)
+{
+    bool owned;
+
+    if (mainlock_is_vice_thread()) {
+        return true;
+    }
+    pthread_mutex_lock(&owner_lock);
+    owned = main_lock_obtain_depth > 0 && main_lock_ui_owner_valid
+            && pthread_equal(main_lock_ui_owner, pthread_self());
+    pthread_mutex_unlock(&owner_lock);
+    return owned;
+}
+
 
 void mainlock_release(void)
 {
@@ -267,8 +310,22 @@ void mainlock_release(void)
     }
 #endif
 
-    if (--main_lock_obtain_depth == 0) {
-        pthread_mutex_unlock(&main_lock);
+    {
+        int last = 0;
+
+        pthread_mutex_lock(&owner_lock);
+        if (main_lock_obtain_depth > 0) {
+            if (--main_lock_obtain_depth == 0) {
+                main_lock_ui_owner_valid = 0;
+                last = 1;
+                pthread_cond_broadcast(&owner_released_cond);
+            }
+        }
+        pthread_mutex_unlock(&owner_lock);
+
+        if (last) {
+            pthread_mutex_unlock(&main_lock);
+        }
     }
 }
 

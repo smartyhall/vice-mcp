@@ -260,6 +260,7 @@ bool sound_not_sensible_speed_to_play(void);
 void sound_set_relative_speed(int value);
 void sound_set_recording_density_lock(int enable);
 void sound_set_recording_playback_suppression(int enable);
+void sound_recording_flush_pending(void);
 int sound_get_recording_playback_suppression(void);
 int sound_is_recording_playback_suppressed(void);
 void sound_set_warp_mode(int value);

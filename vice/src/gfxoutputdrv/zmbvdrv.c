@@ -314,8 +314,24 @@ static int zmbvdrv_segment_rotate(void)
     int next_index;
     size_t existing_size = 0;
     unsigned int existing_isdir = 0;
-    uint64_t cycles = screenshot_recording_emulated_cycles_now();
-    uint64_t ticks = zmbvdrv_host_ticks_now();
+    uint64_t cycles;
+    uint64_t ticks;
+
+    /* The new segment starts at the boundary where the size threshold was
+     * crossed: the emulated cycle and host tick of the previous segment's
+     * last video frame.  Deferred rotation runs when the next video frame is
+     * ready, after that frame's emulation and audio.  Using the previous
+     * frame capture point keeps video frames and emulated-cycle ranges
+     * aligned and gives the new segment's first frame a positive cycle span
+     * even when recording stops immediately while the machine is held,
+     * instead of producing a zero-width trailing segment. */
+    if (segment_active_index >= 0 && segment_active_index < segment_count_value) {
+        cycles = segment_records[segment_active_index].emulated_cycles_end;
+        ticks = segment_records[segment_active_index].host_end_ticks;
+    } else {
+        cycles = screenshot_recording_emulated_cycles_now();
+        ticks = zmbvdrv_host_ticks_now();
+    }
 
     next_index = segment_count_value;
     if (next_index >= ZMBV_MAX_SEGMENTS) {
@@ -334,6 +350,13 @@ static int zmbvdrv_segment_rotate(void)
         zmbvdrv_note_incomplete("segment_destination_exists");
         return -1;
     }
+    /* Flush audio fragments already buffered in the movie encoder into the
+     * segment that is about to close.  soundmovie_write() only encodes full
+     * buffers, so without this a short segment could be finalized with an
+     * audio stream that has no samples while the next segment receives audio
+     * generated before the rotation.  The pending sound fragment in sound.c
+     * stays untouched for playback and for the next segment. */
+    soundmovie_flush();
     if (zmbvdrv_segment_finalize_current(1, 1, cycles, ticks) != 0) {
         zmbvdrv_note_incomplete("segment_finalize_failed");
         return -1;
@@ -580,6 +603,11 @@ static int zmbv_soundmovie_encode(soundmovie_buffer_t *audio_in)
 {
     int ret = 0;
     uint64_t written_bytes = 0;
+
+    if (zavi == NULL) {
+        audio_in->used = 0;
+        return -1;
+    }
 
     clk_last_audio_frame = clk_this_audio_frame;
     clk_this_audio_frame = maincpu_clk;

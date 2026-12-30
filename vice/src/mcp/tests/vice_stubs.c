@@ -674,17 +674,20 @@ int vdrive_read_sector(void *vdrive, uint8_t *buf, unsigned int track, unsigned 
 }
 
 /* Phase 2.5: Display capture stubs. Records the canvas asked for. Returns
- * NULL, or, once a test has enabled them, a distinct dummy per canvas,
- * which only screenshot_save() (that never looks inside) may be given. */
+ * NULL, or, once a test has enabled them, a distinct dummy per canvas.
+ * Screenshot code never looks inside, but recording diagnostics read the
+ * video_canvas_s draw_buffer member. The dummy is therefore a large zeroed
+ * block: every arch layout reads a zero draw_buffer and reports a zero
+ * resolution instead of crashing on an 8-byte int dummy. */
 static int test_canvas_requested = -1;
 static int test_canvas_dummies_on = 0;
-static int test_canvas_dummies[2];
+static unsigned char test_canvas_dummies[2][4096];
 
 void *machine_video_canvas_get(int num)
 {
     test_canvas_requested = num;
     if (test_canvas_dummies_on && num >= 0 && num < 2) {
-        return &test_canvas_dummies[num];
+        return &test_canvas_dummies[num][0];
     }
     return NULL;
 }
@@ -1647,6 +1650,12 @@ void interrupt_maincpu_trigger_trap(void (*trap_func)(uint16_t, void *data), voi
 void test_traps_defer(int defer)
 {
     test_traps_deferred = defer;
+}
+
+/* Test helper: traps queued and not yet run */
+int test_traps_pending(void)
+{
+    return test_trap_count;
 }
 
 /* Test helper: the machine reaches the next instruction boundary; run the
