@@ -1652,6 +1652,12 @@ void test_traps_defer(int defer)
     test_traps_deferred = defer;
 }
 
+/* Test helper: traps queued and not yet run */
+int test_traps_pending(void)
+{
+    return test_trap_count;
+}
+
 /* Test helper: the machine reaches the next instruction boundary; run the
  * traps held back, in order. Returns how many ran. */
 int test_traps_run(void)

@@ -368,9 +368,29 @@ static void *vice_thread_main(void *arg)
     return NULL;
 }
 
+/* A different UI/MCP thread probing ownership while the first UI thread
+ * holds the mainlock. */
+static volatile int owner_probe_checked;
+static volatile int owner_probe_saw_unlocked;
+static volatile int owner_probe_acquired;
+
+static void *owner_probe_thread(void *arg)
+{
+    (void)arg;
+
+    /* Not the owner: the shared depth belongs to the holding thread. */
+    owner_probe_saw_unlocked = !mainlock_is_locked();
+    owner_probe_checked = 1;
+    mainlock_obtain();          /* must wait for the current owner */
+    CHECK(mainlock_is_locked());
+    owner_probe_acquired = 1;
+    mainlock_release();
+    return NULL;
+}
+
 static void test_ui_thread_stop_flush_with_pending_audio(void)
 {
-    pthread_t thread;
+    pthread_t thread, probe;
     int i;
 
     setup_pending_audio();
@@ -378,6 +398,9 @@ static void test_ui_thread_stop_flush_with_pending_audio(void)
     vice_stop = 0;
     vice_flush_done = 0;
     CHECK(pthread_create(&thread, NULL, vice_thread_main, NULL) == 0);
+
+    /* Before obtaining the mainlock the UI thread does not own it. */
+    CHECK(!mainlock_is_locked());
 
     /* GTK UI stop context: the UI thread holds the mainlock obtained through
      * mainlock_obtain() and the VICE thread has yielded to it.  With the old
@@ -388,11 +411,27 @@ static void test_ui_thread_stop_flush_with_pending_audio(void)
     CHECK(mainlock_is_locked());
     sound_recording_flush_pending();
     check_flush_result();
+
+    /* Ownership contract: another thread must not observe the mainlock as
+     * held by itself while the UI owner has it, and its mainlock_obtain()
+     * must wait until the owner releases. */
+    owner_probe_checked = 0;
+    owner_probe_saw_unlocked = 0;
+    owner_probe_acquired = 0;
+    CHECK(pthread_create(&probe, NULL, owner_probe_thread, NULL) == 0);
+    for (i = 0; i < 5000 && !owner_probe_checked; i++) {
+        tick_sleep(1000);
+    }
+    CHECK(owner_probe_checked == 1);
+    CHECK(owner_probe_saw_unlocked == 1);
+    CHECK(owner_probe_acquired == 0);
     mainlock_release();
+    CHECK(pthread_join(probe, NULL) == 0);
+    CHECK(owner_probe_acquired == 1);
+    CHECK(!mainlock_is_locked());
 
     vice_stop = 1;
     CHECK(pthread_join(thread, NULL) == 0);
-    (void)i;
 }
 
 static void test_vice_thread_stop_flush_with_pending_audio(void)
